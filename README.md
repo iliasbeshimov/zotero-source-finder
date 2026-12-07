@@ -14,10 +14,10 @@ library with a free PDF when there is one, and links it, so clicking <code>[12]<
 
 <p align="center">
   <a href="https://zoteroplugins.org/p/zotero-source-finder"><img src="https://zoteroplugins.org/badge/zotero-source-finder.svg" alt="Zotero Plugins grade"></a>
-  <a href="https://github.com/iliasbeshimov/zotero-source-finder/releases/latest"><img src="https://img.shields.io/github/v/release/iliasbeshimov/zotero-source-finder?label=release&color=2f6fdf" alt="Release"></a>
-  <a href="https://www.zotero.org/download/"><img src="https://img.shields.io/badge/Zotero-10-cc2936" alt="Works with Zotero 10"></a>
-  <a href="#check-what-you-install"><img src="https://img.shields.io/badge/build-reproducible%2C%20attested-5b3fc4" alt="Reproducible build, attested"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/iliasbeshimov/zotero-source-finder?color=777" alt="MIT"></a>
+  <a href="https://github.com/iliasbeshimov/zotero-source-finder/releases/latest"><img src="docs/badges/release.svg" alt="Release"></a>
+  <a href="https://www.zotero.org/download/"><img src="docs/badges/zotero.svg" alt="Works with Zotero 10"></a>
+  <a href="#check-what-you-install"><img src="docs/badges/build.svg" alt="Reproducible build, attested"></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT"></a>
 </p>
 
 <p align="center"><img src="docs/readme/panel.png" width="580" alt="A reference selected in a PDF in Zotero, with Source Finder's panel in the selection popup: the work it cites, Free copy available, and Add with PDF"></p>
@@ -164,6 +164,7 @@ plugin file is those files zipped as they are, with nothing compiled or bundled:
 ```sh
 npm test                     # unit tests for the matching rules (Node 20+)
 python3 build.py             # dist/source-finder-<version>.xpi and dist/updates.json
+python3 badges.py            # the README badges in docs/badges, after a version change
 node test/live-check.js refs.json [contact-email]   # accuracy against live Crossref and OpenAlex
 ```
 

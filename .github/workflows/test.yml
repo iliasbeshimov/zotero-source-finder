@@ -14,3 +14,5 @@ jobs:
           persist-credentials: false
       - run: node --test test/*.test.js
       - run: python3 build.py
+      - name: README badges match the manifest
+        run: python3 badges.py && git diff --exit-code -- docs/badges
