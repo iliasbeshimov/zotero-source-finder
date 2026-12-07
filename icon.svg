@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="Source Finder">
+  <title>Source Finder</title>
+  <rect width="96" height="96" rx="22" fill="#e7eefb"/>
+  <path d="M34 15 H18 V81 H34" fill="none" stroke="#1c1917" stroke-width="9"/>
+  <path d="M62 15 H78 V81 H62" fill="none" stroke="#1c1917" stroke-width="9"/>
+  <rect x="37" y="25" width="22" height="46" rx="3" fill="#2f6fdf"/>
+  <rect x="37" y="32" width="22" height="3.5" fill="#e7eefb"/>
+  <rect x="37" y="61" width="22" height="3.5" fill="#e7eefb"/>
+</svg>

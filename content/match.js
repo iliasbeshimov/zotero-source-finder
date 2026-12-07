@@ -1,0 +1,320 @@
+// Matching a reference as printed in a PDF to a catalogue record, by rule (no model).
+//
+// A wrong match is worse than a miss: it would import the wrong paper and link the reference to it. So a record is
+// accepted on its own only on strong evidence, and anything weaker is shown to the reader to confirm:
+//   strong  the DOI printed in the reference, with the record's title words in the reference too (a DOI from a
+//           neighbouring reference glued onto this one must not win), or the record's whole title inside the
+//           reference, its first author's surname present, and no year that contradicts it
+//   weak    most of the title's words and the author or the year: "Is this it?"
+//
+// Pure functions. bootstrap.js loads this file into Zotero; the Node tests require it.
+(function (root) {
+  "use strict";
+
+  // ---------- text
+
+  /** Lower case, accents and ligatures folded, curly quotes straightened. */
+  function fold(s) {
+    return String(s ?? "")
+      .normalize("NFKD")
+      .replace(/[̀-ͯ]/g, "")
+      .replace(/[‘’‚‛′]/g, "'")
+      .replace(/[“”„‟″]/g, '"')
+      .replace(/[‐-―−]/g, "-")
+      .toLowerCase();
+  }
+
+  /** Words only: letters and digits, single spaces. A word broken at a line end ("musculo- skeletal") is joined. */
+  function normalize(s) {
+    return fold(s)
+      .replace(/([a-z])-\s+([a-z])/g, "$1$2")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+
+  const squash = (s) => normalize(s).replace(/ /g, "");
+
+  const STOP = new Set(
+    "a an and are as at be by de del der des di du el en et for from has have i in is it la le les of on or than that the their this to und von was we were what when which with".split(
+      " ",
+    ),
+  );
+
+  /** The words of a title that carry meaning: four letters or more, or any number. */
+  function keyWords(s) {
+    return normalize(s)
+      .split(" ")
+      .filter((w) => w && !STOP.has(w) && (w.length >= 4 || /\d/.test(w)));
+  }
+
+  /** "12. Smith J..." or "[12] Smith J..." → "Smith J...": the printed label is not part of the reference. */
+  function stripLabel(text) {
+    return String(text ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^(?:\[\s*\d{1,4}\s*\]|\(\s*\d{1,4}\s*\)|\d{1,4}\s*[.)]|\d{1,4}\s+(?=[A-Z]))\s*/, "");
+  }
+
+  // ---------- identifiers
+
+  const DOI_AT = /\b10\.\d{4,9}\/[^\s"<>]+/i;
+  const TAIL = /[.,;:\]'"’”]+$/;
+
+  function trimDOI(d) {
+    let v = d.replace(TAIL, "");
+    // A closing bracket belongs to the DOI only when the DOI opened it: "10.1016/s0021-9290(03)00010-1" keeps its own.
+    while (v.endsWith(")") && (v.match(/\(/g) || []).length < (v.match(/\)/g) || []).length) {
+      v = v.slice(0, -1).replace(TAIL, "");
+    }
+    return v.toLowerCase();
+  }
+
+  /**
+   * Readings of the DOI a reference prints, most likely first, lower case. Only the first DOI is read: a second one
+   * belongs to another reference glued onto this one. A reference list is set in narrow columns, so a long DOI is
+   * often broken across lines and reads "10.1038/s41467- 023-41217-6"; the mended reading comes first and the
+   * reading as written second, and the caller keeps the first one a catalogue knows.
+   */
+  function doiReadings(text) {
+    const out = [];
+    const add = (d) => {
+      const v = trimDOI(d);
+      if (/^10\.\d{4,9}\/\S+$/.test(v) && !out.includes(v)) out.push(v);
+    };
+    const s = String(text ?? "");
+    const m = DOI_AT.exec(s);
+    if (!m) return out;
+    const raw = m[0];
+    const rest = s.slice(m.index + raw.length);
+    const next = /^\s+([^\s"<>]+)/.exec(rest)?.[1] ?? "";
+    const isYear = (w) => /^(?:1[5-9]|20)\d\d[.,;]?$/.test(w);
+    const remainder = next && /^[-./_]?[\w()./-]*\d[\w()./-]*[.,;]?$/.test(next) && !isYear(next) && !/^pmid/i.test(next);
+    if (remainder && (/[-./_(]$/.test(raw) || /^[-./_]/.test(next))) {
+      add(raw + next);
+      if (raw.endsWith("-")) add(raw.slice(0, -1) + next); // the hyphen was the printer's, not the DOI's
+    }
+    add(raw);
+    return out;
+  }
+
+  /** The arXiv number a reference prints ("arXiv:1706.03762", "arxiv.org/abs/1706.03762v2"), or null. */
+  function arxivId(text) {
+    const s = String(text ?? "");
+    const m = /arxiv[:\s./a-z]*?(\d{4}\.\d{4,5})(?:v\d+)?/i.exec(s);
+    if (m) return m[1];
+    // "CoRR, abs/1409.0473": CoRR is arXiv's computer-science section.
+    const corr = /\bCoRR\b[,\s]*(?:abs\/)?(\d{4}\.\d{4,5})/i.exec(s);
+    if (corr) return corr[1];
+    const old = /arxiv[:\s]+([a-z-]+(?:\.[a-z]{2})?\/\d{7})/i.exec(s);
+    return old ? old[1].toLowerCase() : null;
+  }
+
+  /** Years printed in a reference, outside its DOI and web addresses. */
+  function yearsIn(text) {
+    const s = String(text ?? "")
+      .replace(/\b10\.\d{4,9}\/\S+/g, " ")
+      .replace(/https?:\/\/\S+/g, " ");
+    const max = new Date().getFullYear() + 1;
+    const out = [];
+    for (const m of s.matchAll(/(?<![\d/.])(1[89]\d\d|20\d\d)(?![\d/])/g)) {
+      const y = Number(m[1]);
+      if (y >= 1800 && y <= max && !out.includes(y)) out.push(y);
+    }
+    return out;
+  }
+
+  /**
+   * The likeliest title in a reference, for a title search: the sentence with the most words, counting against
+   * commas and initials (author lists are full of both). Null when nothing reads like a title.
+   */
+  // A run of names: "Łukasz Kaiser and Samy Bengio", "Vinyals & Kaiser, Koo, and Hinton".
+  const NAME_WORD = /^(?:\p{Lu}[\p{L}'’-]*\.?|and|&|et|al\.?|van|von|de|der|den|da|dos|del|la|le|di)$/u;
+  // Where a work appeared, not what it is called.
+  const VENUE = /^In\s+\p{Lu}|\b(?:Proceedings|Proc\.|Conference|Workshop|Symposium|Advances in|Transactions|arXiv|CoRR|preprint)\b/u;
+
+  function titleGuess(text) {
+    const s = stripLabel(text)
+      .replace(/\b10\.\d{4,9}\/\S+/g, " ")
+      .replace(/https?:\/\/\S+/g, " ");
+    let best = null;
+    let index = 0;
+    for (const seg of s.split(/(?<=[.?!])\s+(?=[A-Z0-9"“'‘(\p{Lu}])|[“”"]/u)) {
+      const t = seg
+        .trim()
+        .replace(/[.,;:]+$/, "")
+        .replace(/,\s*(?:19|20)\d\d$/, "");
+      if (!t) continue;
+      const words = t.split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w)).length;
+      const commas = (t.match(/,/g) || []).length;
+      const initials = (t.match(/\b[A-Z]{1,3}\b(?![a-z])/g) || []).length;
+      let score = words - 2 * commas - 2 * initials;
+      const tokens = t.split(/\s+/).map((w) => w.replace(/[,;]$/, ""));
+      const names = tokens.length >= 2 && tokens.every((w) => NAME_WORD.test(w)) && (/\s(?:and|&)\s/.test(t) || commas >= 1);
+      // The authors come first. Later, a short run of capitalised words joined by "and" may be a title ("Pride and
+      // Prejudice"); a longer list of names is still a list of names.
+      if (names && (index === 0 || commas >= 2)) score -= index === 0 ? 100 : 6;
+      if (VENUE.test(t)) score -= 4;
+      if (words >= 3 && (!best || score > best.score)) best = { t, score };
+      index++;
+    }
+    return best && best.score >= 3 ? best.t.slice(0, 250) : null;
+  }
+
+  // ---------- deciding
+
+  const SKIP_TYPES = new Set(["component", "peer-review", "grant", "journal-issue", "journal-volume", "journal"]);
+
+  /** Whether a surname occurs in the reference as a word (accents ignored; "van der Berg" as a run of words). */
+  function hasName(entryNorm, family) {
+    const f = normalize(family);
+    if (!f || f.length < 2) return false;
+    return ` ${entryNorm} `.includes(` ${f} `);
+  }
+
+  /**
+   * Whether a surname is the reference's first author: in the name before the first comma, "and" or "&"
+   * ("Pandy MG,", "Jimmy Lei Ba,", "Hochreiter, S.", "Diederik Kingma and").
+   */
+  function leadsWith(entry, family) {
+    const f = normalize(family);
+    if (!f || f.length < 2) return false;
+    const chunk = stripLabel(entry).split(/[,;]|\s(?:and|&)\s/)[0];
+    const head = normalize(chunk).split(" ").slice(0, 3 + f.split(" ").length).join(" ");
+    return ` ${head} `.includes(` ${f} `);
+  }
+
+  // A conference or a proceedings volume, where the reference names one as its venue.
+  const EVENT = /\b(?:conference|proceedings|symposium|workshop|congress)\b/i;
+  const arxivOfDOI = (doi) => {
+    const m = /^10\.48550\/arxiv\.(.+)$/i.exec(String(doi || ""));
+    return m ? m[1].toLowerCase().replace(/v\d+$/, "") : null;
+  };
+  /** A record's arXiv number: the one it names, or its arXiv DOI's. arXiv serves every paper free. */
+  const arxivOf = (work) => (work?.arxiv ? String(work.arxiv).toLowerCase().replace(/v\d+$/, "") : null) || arxivOfDOI(work?.doi);
+
+  const BOOK_TYPES = new Set(["book", "edited-book", "monograph", "reference-book", "book-set", "book-series"]);
+
+  /** Whether the record is the book that holds the chapter the reference cites. */
+  function inBook(entry, cand) {
+    const s = fold(entry);
+    const at = s.indexOf(fold(cand.title).slice(0, 30));
+    const marker = /(?:^|[\s.,;])in[:\s]/.exec(s);
+    const edited = /\b(?:eds?\.|editors?|edited by|\(eds?\.?\)|hrsg)/.test(s);
+    if (!marker || !edited) return false;
+    return BOOK_TYPES.has(cand.type) || (at >= 0 && at > marker.index);
+  }
+
+  /**
+   * How well a catalogue record fits a reference.
+   * @param {string} entry - the reference as printed
+   * @param {{doi?:string,title?:string,authors?:{family:string}[],year?:number,type?:string,container?:string}} cand
+   * @returns {{level:'strong'|'weak'|'none', by:string, score:number}}
+   */
+  function judge(entry, cand) {
+    const none = (by) => ({ level: "none", by, score: 0 });
+    if (!cand || !cand.title) return none("no title");
+    if (cand.type && SKIP_TYPES.has(cand.type)) return none(`type ${cand.type}`);
+    const e = normalize(stripLabel(entry));
+    const eWords = new Set(e.split(" "));
+    const t = normalize(cand.title);
+    const kw = keyWords(cand.title);
+    const share = kw.length ? kw.filter((w) => eWords.has(w)).length / kw.length : 0;
+    const long = t.split(" ").length >= 4 || t.length >= 25;
+    const inside = long && (` ${e} `.includes(` ${t} `) || (squash(cand.title).length >= 20 && squash(entry).includes(squash(cand.title))));
+    const first = cand.authors?.[0]?.family ?? "";
+    const authorOk = hasName(e, first);
+    const years = yearsIn(entry);
+    const yearOk = !cand.year || !years.length ? null : years.some((y) => Math.abs(y - cand.year) <= 1);
+    const containerOk = !!cand.container && normalize(cand.container).length >= 4 && ` ${e} `.includes(` ${normalize(cand.container)} `);
+    const doiEq = !!cand.doi && doiReadings(entry).includes(String(cand.doi).toLowerCase());
+    const printedArxiv = arxivId(entry);
+    const arxivEq = !doiEq && !!printedArxiv && (String(cand.arxiv || "").toLowerCase() === printedArxiv.toLowerCase() || arxivOfDOI(cand.doi) === printedArxiv.toLowerCase());
+    const idEq = doiEq || arxivEq;
+    const score = share + (inside ? 0.5 : 0) + (authorOk ? 0.3 : 0) + (yearOk ? 0.2 : 0) + (containerOk ? 0.1 : 0) + (idEq ? 1 : 0);
+
+    if (idEq && share >= 0.5) return { level: "strong", by: doiEq ? "doi" : "arxiv", score };
+    if (idEq) return { level: "weak", by: `${doiEq ? "doi" : "arxiv"}, other title`, score };
+    // A chapter cited "In: Roe B, editor. The Big Book…": the book's title is inside the reference and its editor's
+    // name too, yet the book is not the work cited. Shown, labelled, never accepted on its own.
+    if (inside && inBook(entry, cand)) return { level: "weak", by: "the book it is in", score };
+    if (inside && authorOk && yearOk !== false) return { level: "strong", by: "title", score };
+    // A conference or proceedings record that only matches the venue the reference names: never offered.
+    if (EVENT.test(cand.title) && !EVENT.test(titleGuess(entry) || "")) return none("a conference, not a paper");
+    // Close but not certain: offered to the reader, never accepted. The first author must lead the reference; a record
+    // with no authors needs the year and nearly the whole title.
+    const hasAuthors = !!normalize(first);
+    if (hasAuthors ? share >= 0.6 && leadsWith(entry, first) : share >= 0.8 && yearOk === true) return { level: "weak", by: "close", score };
+    return none("different");
+  }
+
+  /** The best of several records for one reference: strong before weak, then by score. */
+  function rank(entry, cands) {
+    const seen = new Set();
+    const out = [];
+    for (const c of cands) {
+      const key = c.doi ? `doi:${c.doi}` : `t:${normalize(c.title)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const j = judge(entry, c);
+      if (j.level !== "none") out.push({ work: c, ...j });
+    }
+    const order = { strong: 0, weak: 1 };
+    out.sort((a, b) => order[a.level] - order[b.level] || b.score - a.score);
+    return out;
+  }
+
+  /**
+   * A selection that holds several numbered references ("3. … 4. … 5. …") split into them; anything else is one
+   * reference. Labels must count up by one, so numbers inside a reference (volumes, pages) do not split it.
+   */
+  function splitSelection(text) {
+    const s = String(text ?? "").replace(/\s+/g, " ").trim();
+    const labels = [...s.matchAll(/(?:^|\s)(?:\[(\d{1,3})\]|(\d{1,3})\.)\s+(?=[A-ZÀ-ɏ])/g)].map((m) => ({
+      n: Number(m[1] ?? m[2]),
+      at: m.index + (m[0].startsWith(" ") ? 1 : 0),
+    }));
+    const runs = [];
+    for (const l of labels) {
+      const last = runs[runs.length - 1];
+      if (last && l.n === last.n + 1) runs.push(l);
+      else if (!runs.length && l.at === 0) runs.push(l);
+    }
+    if (runs.length < 2) return [s];
+    return runs.map((l, i) => s.slice(l.at, runs[i + 1]?.at ?? s.length).trim());
+  }
+
+  /**
+   * Whether selected text reads like a reference (and not like prose), so the popup offers a lookup only for
+   * references: an identifier, or a year with an author written the way reference lists write them.
+   */
+  function looksLikeReference(text) {
+    const s = String(text ?? "").replace(/\s+/g, " ").trim();
+    if (s.length < 25 || s.length > 4000) return false;
+    if (doiReadings(s).length || arxivId(s)) return true;
+    if (!yearsIn(s).length || s.split(" ").length < 6) return false;
+    // "Smith J," / "Smith JA." / "Smith, J." / "Smith, John," / "J. Smith,"
+    return /(?:^|[\s(])[A-Z][A-Za-z'’-]+,?\s+(?:[A-Z]{1,3}\b[,.]?|[A-Z]\.\s?(?:[A-Z]\.)?)|(?:^|\s)[A-Z]\.\s?(?:[A-Z]\.\s?)?[A-Z][a-z'’-]+,|[A-Z][a-z'’-]+,\s+[A-Z][a-z]+,/.test(
+      s,
+    );
+  }
+
+  const api = {
+    looksLikeReference,
+    fold,
+    normalize,
+    keyWords,
+    stripLabel,
+    doiReadings,
+    arxivId,
+    arxivOfDOI,
+    arxivOf,
+    yearsIn,
+    titleGuess,
+    judge,
+    rank,
+    splitSelection,
+  };
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.SFMatch = api;
+})(this);
