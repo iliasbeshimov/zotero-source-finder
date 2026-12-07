@@ -9,11 +9,11 @@ library with a free PDF when there is one, and links it, so clicking <code>[12]<
 <p align="center">
   <a href="https://github.com/iliasbeshimov/zotero-source-finder/releases/latest"><strong>Download</strong></a> ·
   <a href="#install">How to install</a> ·
-  <a href="https://zoteroplugins.org/p/source-finder">Its card on zoteroplugins.org</a>
+  <a href="https://zoteroplugins.org/p/zotero-source-finder">Its card on zoteroplugins.org</a>
 </p>
 
 <p align="center">
-  <a href="https://zoteroplugins.org/p/source-finder"><img src="https://zoteroplugins.org/badge/source-finder.svg" alt="Zotero Plugins grade"></a>
+  <a href="https://zoteroplugins.org/p/zotero-source-finder"><img src="https://zoteroplugins.org/badge/zotero-source-finder.svg" alt="Zotero Plugins grade"></a>
   <a href="https://github.com/iliasbeshimov/zotero-source-finder/releases/latest"><img src="https://img.shields.io/github/v/release/iliasbeshimov/zotero-source-finder?label=release&color=2f6fdf" alt="Release"></a>
   <a href="https://www.zotero.org/download/"><img src="https://img.shields.io/badge/Zotero-10-cc2936" alt="Works with Zotero 10"></a>
   <a href="#check-what-you-install"><img src="https://img.shields.io/badge/build-reproducible%2C%20attested-5b3fc4" alt="Reproducible build, attested"></a>
