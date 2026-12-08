@@ -24,9 +24,13 @@ FILES = [
     "content/lookup.js",
     "content/match.js",
     "content/reader.js",
+    "content/settings.js",
+    "content/stats.js",
     "content/ui.js",
     "icon.svg",
     "manifest.json",
+    "prefs.js",
+    "prefs.xhtml",
 ]
 
 content = sorted(p.relative_to(HERE).as_posix() for p in (HERE / "content").rglob("*") if p.is_file())

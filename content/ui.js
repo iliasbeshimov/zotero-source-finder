@@ -1,13 +1,18 @@
 // The panel Source Finder adds to the reader's popups: the selection popup and Zotero's citation popup.
 //
 // Nothing leaves the computer until the reader clicks "Find source": before that, the panel only checks the
-// library. Each reference then ends in one of these states:
+// library. Then it asks each source in turn, naming it as it goes, until one fits. Each reference ends in one of
+// these states:
 //   in your library        Open PDF (or Find PDF), and the reference is linked to the paper that cites it
-//   free copy available    Add with PDF
-//   no free copy           Open in browser (the Zotero Connector saves it with the reader's own access), or Add
-//                          without PDF
+//   free copy available    Add with PDF (Unpaywall's copy, or the arXiv preprint)
+//   no free copy           Open publisher page or Library Lookup in the browser (the Zotero Connector saves it with
+//                          the reader's own access, or they buy it there), or Add to library
 //   is this it?            up to three close records, none accepted until the reader picks one
-//   not found / couldn't check
+//   not found / couldn't search: Search Google Scholar, the one place left (it has no API to search for them), and
+//                          Report a miss (a GitHub issue the reader fills in and posts)
+// What it does is counted on this computer only (stats.js).
+// When a service turned a search away, a note under the panel says why and how to avoid it (a free OpenAlex key, an
+// email for Crossref), with a button to Source Finder's settings.
 (function (root) {
   "use strict";
   const M = root.SFMatch;
@@ -30,9 +35,14 @@
 .sf-primary:hover{background:#255bc0}
 .sf-btn[disabled]{opacity:.5;cursor:default}
 .sf-cand{margin-top:6px;padding-left:8px;border-left:2px solid rgba(128,128,128,.35)}
-.sf-small{font-size:11px}`;
+.sf-small{font-size:11px}
+.sf-src{opacity:.6;margin-top:2px}
+.sf-alert{margin-top:8px;padding:6px 8px;border-radius:6px;background:rgba(217,119,6,.13);border:1px solid rgba(217,119,6,.45)}
+.sf-alert .sf-actions{margin-top:5px}`;
 
-  function createUI({ lookup, library, actions, linker, log }) {
+  function createUI({ lookup, library, actions, linker, log, openSettings, stats, about }) {
+    /** Counted on this computer only (stats.js). */
+    const count = (name) => stats?.bump(name);
     const h = (doc, tag, cls, text) => {
       const e = doc.createElement(tag);
       if (cls) e.className = cls;
@@ -74,6 +84,28 @@
       ]
         .filter(Boolean)
         .join(" · ");
+    /** "A", "A and B", "A, B and C". */
+    const and = (xs, word = "and") => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} ${word} ${xs[xs.length - 1]}`);
+    const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    /**
+     * Why services weren't heard (lookup.js: a refusal after one retry, a busy service, the day's allowance), grouped:
+     * "OpenAlex and Semantic Scholar were busy".
+     */
+    const WHY = {
+      limited: (s) => `${and(s)} ${s.length > 1 ? "are" : "is"} refusing requests`,
+      busy: (s) => `${and(s)} ${s.length > 1 ? "were" : "was"} busy`,
+      daily: (s) => `${and(s.map((x) => `${x}'s`))} free searches for today are used up`,
+      down: (s) => `${and(s)} didn't answer`,
+    };
+    function why(skipped) {
+      const groups = new Map();
+      for (const k of skipped) {
+        const w = WHY[k.why] ? k.why : "down";
+        if (!groups.has(w)) groups.set(w, []);
+        if (!groups.get(w).includes(k.service)) groups.get(w).push(k.service);
+      }
+      return [...groups].map(([w, services]) => WHY[w](services)).join("; ");
+    }
     const excerpt = (text) => M.stripLabel(text).slice(0, 160);
     const fileLabel = (file) => (file && file.attachmentContentType === "application/pdf" ? "PDF" : "file");
 
@@ -87,17 +119,44 @@
       } catch {}
     }
 
-    function fill(row, doc, { title, metaLine, status, statusClass, buttons = [], extra = [] }) {
+    /**
+     * Zotero places its popups for what they hold when they open; the panel grows after that. When it would run past
+     * the bottom of the window, it scrolls instead, so its buttons stay in reach.
+     */
+    function fit(el, reveal) {
+      const panelEl = el?.closest?.(".sf-panel");
+      if (!panelEl) return;
+      const scrolled = panelEl.scrollTop;
+      panelEl.style.maxHeight = "";
+      panelEl.style.overflowY = "";
+      const win = panelEl.ownerDocument.defaultView;
+      const r = panelEl.getBoundingClientRect();
+      const room = Math.floor(win.innerHeight - r.top - 16);
+      if (r.height > room && room >= 120) {
+        panelEl.style.maxHeight = `${room}px`;
+        panelEl.style.overflowY = "auto";
+        panelEl.scrollTop = scrolled;
+        // A note added at the end (what to do about a refusal) is scrolled into view, its button last.
+        if (reveal) {
+          const below = el.getBoundingClientRect().bottom - panelEl.getBoundingClientRect().bottom;
+          if (below > 0) panelEl.scrollTop += Math.ceil(below) + 6;
+        }
+      }
+    }
+
+    function fill(row, doc, { title, metaLine, status, statusClass, source, buttons = [], extra = [] }) {
       row.replaceChildren();
       if (title) row.append(h(doc, "div", "sf-title", title));
       if (metaLine) row.append(h(doc, "div", "sf-meta", metaLine));
       for (const x of extra) row.append(x);
       if (status) row.append(h(doc, "div", `sf-status ${statusClass || ""}`, status));
+      if (source) row.append(h(doc, "div", "sf-src sf-small", source));
       if (buttons.length) {
         const bar = h(doc, "div", "sf-actions");
         bar.append(...buttons);
         row.append(bar);
       }
+      fit(row);
     }
 
     // ---------- the states of one reference
@@ -105,9 +164,14 @@
     async function inLibrary(row, doc, record, ctx, { justLinked } = {}) {
       const linked = justLinked ?? (ctx.citing ? await actions.link(ctx.citing, record.id).catch(() => false) : false);
       if (linked) linker.invalidate();
+      if (linked && justLinked === undefined) count("linked");
       const file = await actions.bestFile(record.id);
       const status = `In your library${linked ? " · linked to this paper" : ""}`;
-      const openBtn = (f) => button(doc, `Open ${fileLabel(f)}`, () => actions.open(f.id), true);
+      const openBtn = (f) =>
+        button(doc, `Open ${fileLabel(f)}`, () => {
+          count("opened_pdf");
+          return actions.open(f.id);
+        }, true);
       if (file) return fill(row, doc, { title: record.title, metaLine: meta(record), status, statusClass: "sf-ok", buttons: [openBtn(file)] });
       fill(row, doc, {
         title: record.title,
@@ -121,8 +185,10 @@
             async (b) => {
               b.disabled = true;
               b.textContent = "Looking for a PDF…";
+              count("find_pdf");
               const f = await actions.findPDF(record.id);
               if (f) {
+                count("find_pdf_found");
                 linker.invalidate();
                 return fill(row, doc, { title: record.title, metaLine: meta(record), status: "PDF added", statusClass: "sf-ok", buttons: [openBtn(f)] });
               }
@@ -131,7 +197,12 @@
                 metaLine: meta(record),
                 status: "No PDF found. Your library's access may work on the publisher's page.",
                 statusClass: "sf-warn",
-                buttons: [button(doc, "Open publisher page", () => Zotero.launchURL(actions.browserURL(record, "")))],
+                buttons: [
+                  button(doc, "Open publisher page", () => {
+                    count("open_publisher");
+                    Zotero.launchURL(actions.browserURL(record, ""));
+                  }),
+                ],
               });
             },
             true,
@@ -142,27 +213,70 @@
 
     async function found(row, doc, work, entry, ctx) {
       const hits = await library.findWork(work, ctx.citing?.libraryID);
-      if (hits.length) return inLibrary(row, doc, hits[0], ctx);
-      fill(row, doc, { title: work.title, metaLine: meta(work), status: "Checking for a free copy…", statusClass: "sf-hint" });
-      const free = await actions.freeCopy(work);
+      if (hits.length) {
+        count("in_library");
+        return inLibrary(row, doc, hits[0], ctx);
+      }
+      const from = work.source ? `From ${work.source}` : null;
+      const looking = (service) =>
+        fill(row, doc, { title: work.title, metaLine: meta(work), status: `Looking for a free copy${service ? `: ${service}…` : "…"}`, statusClass: "sf-hint", source: from });
+      looking(null);
+      const copy = await actions.freeCopy(work, { onStep: looking });
+      const book = !work.doi && (work.type === "book" || !!work.isbn);
+      count(
+        copy.free
+          ? { Unpaywall: "free_unpaywall", arXiv: "free_arxiv", "Internet Archive": "free_archive" }[copy.via] || "free_other"
+          : work.ebook === "borrowable"
+            ? "borrowable"
+            : copy.free === null && !book
+              ? "free_unknown"
+              : "no_free",
+      );
+      // Where the record came from, and where the free copy is (Zotero's open-access lookup is its own mirror of
+      // Unpaywall), or where it was looked for.
+      const missed = why(copy.skipped.filter((k) => !copy.checked.includes(k.service)));
+      const source = [
+        from,
+        copy.via === "Unpaywall"
+          ? "PDF via Unpaywall"
+          : copy.via === "arXiv"
+            ? copy.found
+              ? "a preprint: it may differ from the published version"
+              : "PDF from arXiv"
+            : copy.via === "Internet Archive"
+              ? "free at the Internet Archive"
+              : copy.checked.length
+                ? `checked ${and(copy.checked)}`
+                : null,
+        missed || null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      // A free preprint the record didn't name: added with the published record, then its PDF from arXiv.
+      const target = copy.via === "arXiv" && !M.arxivOf(work) ? { ...work, arxiv: copy.arxiv } : work;
 
       const add = async (pdf) => {
-        const trying = pdf ? (free ? "Adding, with its PDF…" : "Adding, and asking for the PDF through your connection…") : "Adding…";
+        const trying = pdf ? (copy.free ? "Adding, with its PDF…" : "Adding, and asking the publisher for the PDF through your connection…") : "Adding…";
+        count(pdf ? "add_with_pdf" : "add_without_pdf");
         fill(row, doc, { title: work.title, metaLine: meta(work), status: trying, statusClass: "sf-hint" });
         let res;
         try {
-          res = await actions.add(work, ctx.citing, { pdf });
+          res = await actions.add(target, ctx.citing, { pdf });
         } catch (e) {
           log(`add failed: ${e?.stack || e}`);
+          count("add_failed");
           return fill(row, doc, {
             title: work.title,
             metaLine: meta(work),
             status: "Couldn't add it.",
             statusClass: "sf-warn",
-            buttons: [button(doc, "Try again", () => add(pdf), true), button(doc, "Open in browser", browser)],
+            buttons: [button(doc, "Try again", () => add(pdf), true), ...(work.doi ? [button(doc, "Open publisher page", () => browser(undefined, undefined, "open_publisher"))] : [])],
           });
         }
         linker.invalidate();
+        count("added");
+        if (res.file) count("added_with_file");
+        if (res.linked) count("linked");
         const linkedText = res.linked ? " · linked to this paper" : "";
         if (res.file) {
           notice(`Added “${work.title}” with its ${fileLabel(res.file)}.`);
@@ -171,98 +285,270 @@
             metaLine: meta(work),
             status: `Added with its ${fileLabel(res.file)}${linkedText}`,
             statusClass: "sf-ok",
-            buttons: [button(doc, `Open ${fileLabel(res.file)}`, () => actions.open(res.file.id), true)],
+            buttons: [
+              button(doc, `Open ${fileLabel(res.file)}`, () => {
+                count("opened_pdf");
+                return actions.open(res.file.id);
+              }, true),
+            ],
           });
         }
         notice(`Added “${work.title}”${pdf ? "; no PDF found" : ""}.`);
         fill(row, doc, {
           title: work.title,
           metaLine: meta(work),
-          status: pdf && !free ? `Added${linkedText}. No PDF through this connection: the publisher's page may work in your browser.` : `Added without a PDF${linkedText}`,
+          status: pdf && !copy.free ? `Added${linkedText}. No PDF through this connection.` : `Added without a PDF${linkedText}`,
           statusClass: "sf-ok",
-          buttons: [button(doc, "Open publisher page", () => Zotero.launchURL(actions.browserURL(work, entry.text)))],
+          buttons: getIt(),
         });
       };
 
-      const browser = () => {
+      /** Open a page in the browser, and link the item if the reader saves it there with the Zotero Connector. */
+      const browser = (url, where = "the publisher's page", kind = "open_publisher") => {
+        count(kind);
         actions.openInBrowser(work, ctx.citing, entry.text, async (item, linked) => {
           linker.invalidate();
+          count("saved_from_browser");
+          if (linked) count("linked");
           notice(`Saved “${item.getField("title")}”${linked ? " and linked it" : ""}.`);
           if (!row.isConnected) return;
           const rec = library.recordOf(item);
           inLibrary(row, doc, rec, ctx, { justLinked: linked }).catch((e) => log(e));
-        });
+        }, url);
         fill(row, doc, {
           title: work.title,
           metaLine: meta(work),
-          status: "Opened in your browser. Save it with the Zotero Connector; it is linked here when it arrives.",
+          status: `Opened ${where} in your browser. Save it there with the Zotero Connector and it's linked here.`,
           statusClass: "sf-hint",
         });
       };
 
-      const tryAccess = () => {
-        const b = button(doc, "Add, try my access", () => add(true));
-        b.title = "Adds it and asks the publisher for the PDF from this computer: works on a campus network or a library VPN.";
-        return b;
+      /** Where to get a copy that isn't free: the publisher, the reader's library, a library catalogue. */
+      const getIt = () => {
+        const out = [];
+        const publisher = actions.publisherURL(work);
+        const libraryPage = actions.libraryURL(work);
+        if (publisher) {
+          const b = button(doc, "Open publisher page", () => browser(publisher));
+          b.title = "The publisher's page: read it there with your library's access, or buy it.";
+          out.push(b);
+        }
+        if (libraryPage) {
+          const b = button(doc, "Library Lookup", () => browser(libraryPage, "your library's page for it", "open_library"));
+          b.title = "Your library's link resolver (set in Zotero's settings, General → Locate): whether your library has it.";
+          out.push(b);
+        } else if (book) {
+          const b = button(doc, "Find in a library", () => browser(actions.catalogueURL(work), "WorldCat, the libraries' catalogue,", "open_worldcat"));
+          b.title = "WorldCat: the libraries near you that hold it.";
+          out.push(b);
+        }
+        return out;
       };
 
-      if (free) {
+      if (copy.free && copy.via === "Internet Archive") {
         return fill(row, doc, {
           title: work.title,
           metaLine: meta(work),
-          status: "Free copy available",
+          status: "Free to read online",
           statusClass: "sf-ok",
+          source,
+          buttons: [
+            button(doc, "Read at Open Library", () => browser(actions.openLibraryURL(work), "Open Library", "open_openlibrary"), true),
+            button(doc, "Add to library", () => add(false)),
+          ],
+        });
+      }
+      if (copy.free) {
+        return fill(row, doc, {
+          title: work.title,
+          metaLine: meta(work),
+          status: copy.via === "arXiv" && copy.found ? "Free preprint on arXiv" : "Free copy available",
+          statusClass: "sf-ok",
+          source,
           buttons: [button(doc, "Add with PDF", () => add(true), true), button(doc, "Add without PDF", () => add(false))],
         });
       }
+      const buttons = getIt();
+      if (buttons[0]) buttons[0].classList.add("sf-primary");
+      if (work.ebook === "borrowable" && work.openLibrary) {
+        buttons.unshift(button(doc, "Borrow at Open Library", () => browser(actions.openLibraryURL(work), "Open Library", "open_openlibrary"), true));
+        buttons[1]?.classList.remove("sf-primary");
+      }
+      // Added through this connection: on a campus network or a library VPN the publisher often hands Zotero the PDF.
+      const addIt = button(doc, "Add to library", () => add(!book));
+      addIt.title = book
+        ? "Adds it to your library, without a file."
+        : "Adds it, and asks the publisher for the PDF from this computer: that works on a campus network or a library VPN.";
+      buttons.push(addIt);
       fill(row, doc, {
         title: work.title,
         metaLine: meta(work),
-        status: work.doi ? (free === null ? "Couldn't check for a free copy." : "No free copy found.") : "No DOI, so no free-copy check.",
+        status:
+          work.ebook === "borrowable"
+            ? "Free to borrow with an Open Library account"
+            : copy.free === null && !book
+              ? "Couldn't check for a free copy."
+              : "No free copy found.",
         statusClass: "sf-warn",
-        // On a campus network or a library VPN, the publisher often hands Zotero the PDF directly; elsewhere the
-        // browser (signed in to the library, with the Zotero Connector) is the way.
-        buttons: [button(doc, "Open in browser", browser, true), tryAccess(), button(doc, "Add without PDF", () => add(false))],
+        source,
+        buttons,
       });
     }
 
-    function choose(row, doc, candidates, entry, ctx) {
+    function choose(row, doc, candidates, entry, ctx, missed) {
       const extra = [h(doc, "div", "sf-excerpt", excerpt(entry.text)), h(doc, "div", "sf-status", "Is this it?")];
       for (const c of candidates) {
         const cand = h(doc, "div", "sf-cand");
         cand.append(h(doc, "div", "sf-title", c.work.title));
-        cand.append(h(doc, "div", "sf-meta sf-small", [meta(c.work), c.by === "the book it is in" ? "the book the chapter is in" : null].filter(Boolean).join(" · ")));
+        cand.append(h(doc, "div", "sf-meta sf-small", [meta(c.work), c.by === "the book it is in" ? "the book the chapter is in" : null, c.work.source].filter(Boolean).join(" · ")));
         const bar = h(doc, "div", "sf-actions");
-        bar.append(button(doc, "This one", () => found(row, doc, c.work, entry, ctx)));
+        bar.append(
+          button(doc, "This one", () => {
+            count("picked");
+            return found(row, doc, c.work, entry, ctx);
+          }),
+        );
         cand.append(bar);
         extra.push(cand);
       }
       fill(row, doc, {
         extra,
-        buttons: [button(doc, "None of these: search Google Scholar", () => actions.openInBrowser(null, ctx.citing, entry.text))],
+        source: missed ? `Not searched: ${missed}.` : null,
+        buttons: [
+          scholarButton(doc, entry, ctx, "None of these: search Google Scholar"),
+          reportButton(doc, entry, `It offered ${candidates.length === 1 ? "one close record" : `${candidates.length} close records`} to choose from, and none was it.`, missed),
+        ],
       });
     }
 
-    async function resolveRow(row, doc, entry, ctx) {
-      fill(row, doc, { extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))], status: "Looking it up…", statusClass: "sf-hint" });
-      const r = await lookup.resolve(entry.text);
-      if (r.status === "found") return found(row, doc, r.work, entry, ctx);
-      if (r.status === "choose") return choose(row, doc, r.candidates, entry, ctx);
-      const scholar = button(doc, "Search Google Scholar", () => actions.openInBrowser(null, ctx.citing, entry.text));
-      if (r.status === "not-found") {
-        return fill(row, doc, {
+    /** A reference it should have found: a GitHub issue, filled in, that the reader checks and posts themselves. */
+    function reportButton(doc, entry, outcome, missed) {
+      const b = button(doc, "Report a miss", () => {
+        count("reported");
+        Zotero.launchURL(root.SFStats.reportURL({ text: M.stripLabel(entry.text), outcome, missed, ...(about?.() || {}) }));
+      });
+      b.title = "Opens a new issue on GitHub, filled in with this reference and what was searched. It's public: you can edit it before posting.";
+      return b;
+    }
+
+    /** Google Scholar, the place left when no catalogue has it. It has no API: the reader searches it. */
+    function scholarButton(doc, entry, ctx, label = "Search Google Scholar") {
+      const b = button(doc, label, () => {
+        count("scholar");
+        actions.openInBrowser(null, ctx.citing, entry.text);
+      });
+      b.title = "Google Scholar finds copies on authors' own pages. It has no public API, so Source Finder can't search it for you.";
+      return b;
+    }
+
+    async function resolveRow(row, doc, entry, ctx, alerts) {
+      const searching = (service) =>
+        fill(row, doc, { extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))], status: `Searching ${service || "the catalogues"}…`, statusClass: "sf-hint" });
+      searching(null);
+      count("looked_up");
+      const r = await lookup.resolve(entry.text, { onStep: searching });
+      const refused = new Set((r.skipped || []).map((k) => `refused_${root.SFStats.slug(k.service)}_${root.SFStats.slug(k.why)}`));
+      for (const name of refused) count(name);
+      if (r.status === "found") {
+        count("found");
+        count(`found_${root.SFStats.slug(r.work.source)}`);
+        return found(row, doc, r.work, entry, ctx);
+      }
+      const missed = why(r.skipped);
+      const again = () =>
+        button(doc, "Try again", () => {
+          count("retry");
+          return resolveRow(row, doc, entry, ctx, alerts);
+        }, true);
+      if (r.status === "choose") {
+        count("choose");
+        choose(row, doc, r.candidates, entry, ctx, missed);
+      } else if (r.status === "not-found") {
+        count("not_found");
+        const status = `Not found in ${and(r.checked, "or")}.`;
+        fill(row, doc, {
           extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))],
-          status: "Not found in Crossref or OpenAlex.",
+          status,
           statusClass: "sf-warn",
-          buttons: [scholar],
+          source: missed ? `Not searched: ${missed}.` : null,
+          buttons: [...(missed ? [again()] : []), scholarButton(doc, entry, ctx), reportButton(doc, entry, status, missed)],
+        });
+      } else {
+        count("couldnt_search");
+        fill(row, doc, {
+          extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))],
+          status: `Couldn't search: ${missed}.`,
+          statusClass: "sf-warn",
+          buttons: [again(), scholarButton(doc, entry, ctx)],
         });
       }
-      fill(row, doc, {
-        extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))],
-        status: `Couldn't check: ${r.services.join(" and ")} didn't answer.`,
-        statusClass: "sf-warn",
-        buttons: [button(doc, "Try again", () => resolveRow(row, doc, entry, ctx), true), scholar],
-      });
+      // A refusal that may have cost the answer (the others are asked only while nothing fits for certain): the note
+      // goes under the row once it is drawn. Scrolled into view when the panel is capped, unless the row is a list
+      // to choose from, which matters more.
+      alerts?.add(r.skipped, r.status !== "choose");
+    }
+
+    /**
+     * The note under the panel when a service turned searches away and the reader can do something about it: a
+     * free OpenAlex key (its own allowance, no busy-time refusals), or an email for Crossref's faster lane. Once per
+     * panel, however many references hit it.
+     */
+    function limitAlert(doc, panelEl) {
+      const seen = [];
+      let el = null;
+      const render = () => {
+        const st = lookup.status();
+        const openAlex = seen.find((k) => k.service === "OpenAlex" && k.why !== "down");
+        const crossref = seen.find((k) => k.service === "Crossref" && k.why === "limited");
+        let text = null;
+        let action = null;
+        if (st.keyTrouble === "inactive") {
+          text = "Your OpenAlex key isn't active yet: open the link in OpenAlex's email. Until then, searches go without it.";
+          action = ["OpenAlex settings", "#sf-openalex"];
+        } else if (st.keyTrouble === "rejected") {
+          text = "OpenAlex didn't accept your key, so searches went without it.";
+          action = ["Check the key", "#sf-openalex"];
+        } else if (openAlex && st.hasKey) {
+          text = openAlex.why === "daily" ? `OpenAlex wasn't searched: your key's searches for today are used up${openAlex.until ? `, until ${clock(openAlex.until)}` : ""}.` : "OpenAlex wasn't searched: it is refusing requests right now.";
+        } else if (openAlex) {
+          text = `${
+            openAlex.why === "daily"
+              ? `OpenAlex wasn't searched: your network's free searches for today are used up${openAlex.until ? `, until ${clock(openAlex.until)}` : ""}.`
+              : openAlex.why === "busy"
+                ? "OpenAlex wasn't searched: without a key, it turns searches away when busy."
+                : "OpenAlex wasn't searched: it is refusing requests without a key."
+          } A free key gives you 1,000 searches a day.`;
+          action = ["Add a free key…", "#sf-openalex"];
+        } else if (crossref) {
+          text = st.hasEmail ? "Crossref is limiting requests right now; try again in a minute." : "Crossref is limiting requests right now. With your email added, it answers in a faster lane.";
+          if (!st.hasEmail) action = ["Add your email…", "#sf-crossref"];
+        }
+        if (!text) return;
+        const fresh = !el;
+        el ??= h(doc, "div", "sf-alert");
+        el.replaceChildren(h(doc, "div", "sf-small", text));
+        if (action && openSettings) {
+          const bar = h(doc, "div", "sf-actions");
+          bar.append(
+            button(doc, action[0], () => {
+              count("alert_settings");
+              return openSettings(action[1]);
+            }),
+          );
+          el.append(bar);
+        }
+        if (!el.isConnected) panelEl.append(el);
+        fit(el, fresh && reveal);
+      };
+      let reveal = false;
+      return {
+        /** Notes a row's refusals; `show` scrolls a capped panel to the note when it first appears. */
+        add(skipped, show) {
+          seen.push(...(skipped || []));
+          reveal = !!show;
+          render();
+        },
+      };
     }
 
     // ---------- the panel
@@ -293,6 +579,7 @@
               statusClass: "sf-ok",
               buttons: [
                 button(doc, `Open ${fileLabel(f)}`, async () => {
+                  count("opened_pdf");
                   if (ctx.citing && (await actions.link(ctx.citing, rec.id).catch(() => false))) linker.invalidate();
                   await actions.open(f.id);
                 }, true),
@@ -312,7 +599,8 @@
         unknown.length === 1 ? "Find source" : `Find ${unknown.length} sources`,
         async () => {
           bar.remove();
-          for (const i of unknown) await resolveRow(rows[i], doc, list[i], ctx).catch((e) => log(`lookup failed: ${e?.stack || e}`));
+          const alerts = limitAlert(doc, panelEl);
+          for (const i of unknown) await resolveRow(rows[i], doc, list[i], ctx, alerts).catch((e) => log(`lookup failed: ${e?.stack || e}`));
         },
         true,
       );

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Source Finder",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Select a reference in a PDF, or click a citation: Source Finder finds the paper it cites, adds it with a free PDF when there is one, and links it, so clicking [12] opens it.",
   "author": "zoteroplugins.org",
   "homepage_url": "https://github.com/iliasbeshimov/zotero-source-finder",

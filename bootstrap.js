@@ -2,7 +2,7 @@
 // Source Finder for Zotero: select a reference in a PDF, find the work, add it with its PDF, and link it.
 let app = null;
 
-const MODULES = ["match", "lookup", "library", "actions", "reader", "ui", "app"];
+const MODULES = ["match", "stats", "lookup", "library", "actions", "reader", "ui", "app"];
 
 // biome-ignore lint/correctness/noUnusedVariables: Zotero calls it
 function install() {}

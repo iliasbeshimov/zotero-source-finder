@@ -12,3 +12,177 @@ test("OpenAlex names: two words or more, never an institution, given names kept"
     { family: "Frasconi", given: "Paolo" },
   ]);
 });
+
+// A fake network and clock: `answer(url, options)` gives each response ({ status, json, text, headers }); time moves
+// only when the lookup waits or a request takes its 100 ms.
+const { createLookup, fromOpenLibrary, arxivEntries } = require("../content/lookup.js");
+function fakeNet(answer, settings = {}) {
+  let t = 1_000_000;
+  const calls = [];
+  const logged = [];
+  const lookup = createLookup({
+    prefs: () => ({ mailto: settings.mailto || "", openAlexKey: settings.key || "" }),
+    now: () => t,
+    log: (m) => logged.push(m),
+    delay: async (ms) => {
+      t += ms;
+    },
+    request: async (url, options = {}) => {
+      calls.push({ url, at: t, headers: options.headers || {} });
+      t += 100;
+      const r = (await answer(url, options)) || { status: 200, json: {} };
+      const headers = Object.fromEntries(Object.entries(r.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+      return { ...r, header: (n) => headers[n.toLowerCase()] ?? null };
+    },
+  });
+  return { lookup, calls, logged, clock: () => t };
+}
+const REF = "[5] Smith J, Jones K. A study of widgets in the wild. Journal of Widgets. 2019;12(3):45-67.";
+const crossrefSearch = (url) => url.startsWith("https://api.crossref.org/works?");
+const openAlexSearch = (url) => url.startsWith("https://api.openalex.org/works?");
+const s2 = (url) => url.startsWith("https://api.semanticscholar.org/");
+const nothing = (url) =>
+  crossrefSearch(url) ? { status: 200, json: { message: { items: [] } } } : s2(url) ? { status: 404, json: { error: "Title match not found" } } : { status: 200, json: { results: [], docs: [] } };
+const widget = { DOI: "10.1234/widgets", title: ["A study of widgets in the wild"], author: [{ family: "Smith", given: "J" }], issued: { "date-parts": [[2019]] }, type: "journal-article" };
+
+test("a refused service is never 'not found': the result names it", async () => {
+  const { lookup } = fakeNet((url) => (crossrefSearch(url) ? { status: 403 } : nothing(url)));
+  const r = await lookup.resolve(REF);
+  assert.equal(r.status, "not-found");
+  assert.deepEqual(r.checked, ["OpenAlex", "Semantic Scholar"]);
+  assert.deepEqual(r.skipped.map((k) => [k.service, k.why]), [["Crossref", "limited"]]);
+});
+
+test("when every source refuses, nothing was searched", async () => {
+  const { lookup, calls } = fakeNet(() => ({ status: 429 }));
+  const r = await lookup.resolve(REF);
+  assert.equal(r.status, "unchecked");
+  assert.deepEqual(r.services, ["Crossref", "OpenAlex", "Semantic Scholar"]);
+  assert.deepEqual(r.limited, ["Crossref", "OpenAlex", "Semantic Scholar"]);
+  assert.equal(calls.filter((c) => crossrefSearch(c.url)).length, 2, "Crossref: one retry");
+  assert.equal(calls.filter((c) => openAlexSearch(c.url)).length, 1, "OpenAlex: no retry, it is skipped instead");
+});
+
+test("no answer is reported as such, not as a refusal", async () => {
+  const { lookup } = fakeNet((url) => (crossrefSearch(url) ? { status: 503 } : nothing(url)));
+  const r = await lookup.resolve(REF);
+  assert.equal(r.status, "not-found");
+  assert.deepEqual(r.skipped.map((k) => [k.service, k.why]), [["Crossref", "down"]]);
+});
+
+test("an answer of 'no such DOI' is not a failure", async () => {
+  const { lookup } = fakeNet((url) => (url.includes("10.1234") ? { status: 404 } : nothing(url)));
+  const r = await lookup.resolve(`${REF} doi:10.1234/nothing-here`);
+  assert.equal(r.status, "not-found");
+  assert.deepEqual(r.skipped, []);
+});
+
+test("Crossref searches are spaced to its limits: 1 a second without a contact email, 3 with one", async () => {
+  for (const [mailto, gap] of [["", 1050], ["someone@example.org", 350]]) {
+    const { lookup, calls } = fakeNet(nothing, { mailto });
+    for (let i = 0; i < 3; i++) await lookup.resolve(`[${i}] Author A. Title number ${i} about widgets. Journal. 2019.`);
+    const at = calls.filter((c) => crossrefSearch(c.url)).map((c) => c.at);
+    assert.equal(at.length, 3);
+    for (let i = 1; i < at.length; i++) assert.ok(at[i] - at[i - 1] >= gap, `${mailto || "no address"}: ${at[i] - at[i - 1]} ms between searches`);
+  }
+});
+
+test("the contact email goes to Crossref but never into the log", async () => {
+  const { lookup, calls, logged } = fakeNet(nothing, { mailto: "someone@example.org" });
+  await lookup.resolve(REF);
+  assert.ok(calls.some((c) => crossrefSearch(c.url) && c.url.includes("mailto=someone%40example.org")));
+  assert.ok(!calls.some((c) => !c.url.startsWith("https://api.crossref.org/") && c.url.includes("example.org")), "only Crossref gets it");
+  assert.ok(logged.length && !logged.some((m) => m.includes("someone")));
+});
+
+test("OpenAlex is searched while Crossref offers only something close", async () => {
+  const close = { ...widget, DOI: "10.1234/other", title: ["Widgets in the wild: a study"] };
+  const { lookup } = fakeNet((url) =>
+    crossrefSearch(url)
+      ? { status: 200, json: { message: { items: [close] } } }
+      : openAlexSearch(url)
+        ? { status: 200, json: { results: [{ doi: "https://doi.org/10.1234/widgets", title: "A study of widgets in the wild", authorships: [{ author: { display_name: "John Smith" } }], publication_year: 2019 }] } }
+        : nothing(url),
+  );
+  const r = await lookup.resolve(REF);
+  assert.equal(r.status, "found");
+  assert.equal(r.work.doi, "10.1234/widgets");
+  assert.equal(r.work.source, "OpenAlex");
+});
+
+test("OpenAlex busy: its searches are skipped for a while, not waited for; free DOI lookups still go", async () => {
+  const busy = { status: 429, json: { error: "Rate limit exceeded", message: "Anonymous search is temporarily rate-limited while the search cluster is under elevated load. Please retry in 32s, or use a free API key for uninterrupted access.", retryAfter: 32 } };
+  const { lookup, calls } = fakeNet((url) => (openAlexSearch(url) ? busy : url.includes("/works/doi:") ? { status: 404 } : nothing(url)));
+  const first = await lookup.resolve(REF);
+  assert.deepEqual(first.skipped.map((k) => [k.service, k.why]), [["OpenAlex", "busy"]]);
+  const second = await lookup.resolve(`${REF.replace("widgets", "gadgets")} doi:10.9999/x`);
+  assert.equal(calls.filter((c) => openAlexSearch(c.url)).length, 1, "the second reference didn't ask again");
+  assert.ok(calls.some((c) => c.url.includes("/works/doi:10.9999")), "a DOI lookup is free, so it still goes");
+  assert.deepEqual(second.skipped.map((k) => [k.service, k.why]), [["OpenAlex", "busy"]]);
+});
+
+test("OpenAlex's daily allowance used up: skipped until it resets", async () => {
+  const spent = { status: 429, json: { error: "Rate limit exceeded", message: "Daily budget exceeded." }, headers: { "x-ratelimit-remaining-usd": "0", "x-ratelimit-limit-usd": "0.1", "x-ratelimit-reset": "3600" } };
+  const { lookup, clock } = fakeNet((url) => (openAlexSearch(url) ? spent : nothing(url)));
+  const r = await lookup.resolve(REF);
+  const k = r.skipped.find((x) => x.service === "OpenAlex");
+  assert.equal(k.why, "daily");
+  assert.ok(k.until > clock() + 3000 * 1000 && k.until <= clock() + 3600 * 1000);
+  assert.equal(lookup.status().openAlexUsage.remaining, 0);
+});
+
+test("the OpenAlex key goes in a header, never the address; a key not yet active falls back to none", async () => {
+  const { lookup, calls } = fakeNet(
+    (url, o) => (url.startsWith("https://api.openalex.org/") && o.headers.Authorization ? { status: 403, json: { error: "key_not_activated" } } : nothing(url)),
+    { key: "secret-key-123" },
+  );
+  const r = await lookup.resolve(REF);
+  const oa = calls.filter((c) => openAlexSearch(c.url));
+  assert.equal(oa.length, 2);
+  assert.equal(oa[0].headers.Authorization, "Bearer secret-key-123");
+  assert.equal(oa[1].headers.Authorization, undefined);
+  assert.ok(!calls.some((c) => c.url.includes("secret-key-123") || c.url.includes("api_key")));
+  assert.ok(r.checked.includes("OpenAlex"));
+  assert.equal(lookup.status().keyTrouble, "inactive");
+  // For a while, the key isn't tried again.
+  await lookup.resolve(REF.replace("widgets", "gadgets"));
+  assert.equal(calls.filter((c) => openAlexSearch(c.url)).length, 3);
+});
+
+test("a book: Open Library, only for what reads like one", async () => {
+  const doc = { key: "/works/OL17803899W", title: "Deep Learning", author_name: ["Ian Goodfellow", "Yoshua Bengio", "Aaron Courville"], first_publish_year: 2016, isbn: ["0262035618", "9780262035613"], publisher: ["MIT Press"], ebook_access: "no_ebook" };
+  const { lookup, calls } = fakeNet((url) => (url.startsWith("https://openlibrary.org/") ? { status: 200, json: { docs: [doc] } } : nothing(url)));
+  const r = await lookup.resolve("Goodfellow, I., Bengio, Y., & Courville, A. (2016). Deep learning. Cambridge, MA: MIT Press.");
+  const ol = calls.find((c) => c.url.startsWith("https://openlibrary.org/"));
+  assert.ok(ol && ol.url.includes("title=Deep%20learning") && ol.url.includes("author=Goodfellow"));
+  const w = (r.work || r.candidates?.[0]?.work);
+  assert.equal(w.source, "Open Library");
+  assert.equal(w.isbn, "9780262035613");
+  await lookup.resolve(REF);
+  assert.equal(calls.filter((c) => c.url.startsWith("https://openlibrary.org/")).length, 1, "an article: not asked");
+});
+
+test("Open Library records: the ISBN-13 first, how it can be read", () => {
+  const w = fromOpenLibrary({ key: "/works/OL1W", title: "Distinction", subtitle: "A Social Critique of the Judgement of Taste", author_name: ["Pierre Bourdieu"], isbn: ["0674212770", "9780674212770"], ebook_access: "borrowable" });
+  assert.equal(w.title, "Distinction: A Social Critique of the Judgement of Taste");
+  assert.deepEqual([w.isbn, w.ebook, w.type, w.doi], ["9780674212770", "borrowable", "book", null]);
+});
+
+const ATOM = `<feed><entry><id>http://arxiv.org/abs/1512.03385v1</id><title>Deep Residual Learning for Image
+  Recognition</title><author><name>Kaiming He</name></author><author><name>Jian Sun</name></author></entry></feed>`;
+
+test("arXiv's answer read: id without its version, title on one line", () => {
+  assert.deepEqual(arxivEntries(ATOM), [{ id: "1512.03385", title: "Deep Residual Learning for Image Recognition", authors: ["Kaiming He", "Jian Sun"] }]);
+});
+
+test("a free preprint: Semantic Scholar names it, or arXiv has the same title by the same first author", async () => {
+  const work = { doi: "10.1109/cvpr.2016.90", title: "Deep Residual Learning for Image Recognition", authors: [{ family: "He" }] };
+  const named = fakeNet((url) => (s2(url) ? { status: 200, json: { externalIds: { ArXiv: "1512.03385", DOI: "10.1109/CVPR.2016.90" } } } : null));
+  assert.deepEqual([(await named.lookup.preprintOf(work)).arxiv, (await named.lookup.preprintOf(work)).via], ["1512.03385", "Semantic Scholar"]);
+  const searched = fakeNet((url) => (s2(url) ? { status: 429 } : url.startsWith("https://export.arxiv.org/") ? { status: 200, text: ATOM } : null));
+  const p = await searched.lookup.preprintOf(work);
+  assert.deepEqual([p.arxiv, p.via, p.checked], ["1512.03385", "arXiv", ["arXiv"]]);
+  assert.deepEqual(p.skipped.map((k) => [k.service, k.why]), [["Semantic Scholar", "busy"]]);
+  const other = await searched.lookup.preprintOf({ ...work, doi: null, authors: [{ family: "Smith" }] });
+  assert.equal(other.arxiv, null, "another first author: not the same paper");
+});

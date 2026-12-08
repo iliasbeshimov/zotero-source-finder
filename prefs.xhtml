@@ -1,0 +1,55 @@
+<!-- Source Finder's settings: Zotero Settings → Source Finder. Both optional; Source Finder works without them. -->
+<vbox id="sf-prefs" class="main-section">
+	<groupbox id="sf-intro">
+		<description>Source Finder works without anything on this page. Two of the services it searches give more to people who say who they are. Nothing here is sent anywhere else: your email goes only to Crossref, and your key only to OpenAlex.</description>
+	</groupbox>
+
+	<groupbox id="sf-crossref">
+		<label><html:h2>Crossref: your email</html:h2></label>
+		<description>Crossref answers requests that carry an email in its faster lane: 3 searches a second instead of 1, in a pool of their own. Your email goes to Crossref with each search.</description>
+		<hbox align="center">
+			<label value="Email:" control="sf-email"/>
+			<html:input type="email" id="sf-email" preference="extensions.source-finder.contactEmail" placeholder="you@example.edu" spellcheck="false" style="flex: 1;"/>
+		</hbox>
+	</groupbox>
+
+	<groupbox id="sf-openalex">
+		<label><html:h2>OpenAlex: a free API key</html:h2></label>
+		<description>Without a key, OpenAlex allows about 100 searches a day, shared by everyone on your network, and turns searches away while it's busy. A free key gives you 1,000 a day of your own.</description>
+		<description>To get one, sign up for a free OpenAlex account, open its API key page, and paste the key here.</description>
+		<hbox>
+			<button id="sf-get-key" label="Get a free key at openalex.org"/>
+		</hbox>
+		<hbox align="center">
+			<label value="Key:" control="sf-key"/>
+			<html:input type="text" id="sf-key" preference="extensions.source-finder.openAlexKey" spellcheck="false" autocomplete="off" style="flex: 1; font-family: monospace;"/>
+			<button id="sf-check" label="Check"/>
+		</hbox>
+		<description id="sf-key-status"/>
+	</groupbox>
+
+	<groupbox id="sf-library">
+		<label><html:h2>Your library</html:h2></label>
+		<description>When there's no free copy, Library Lookup asks your library's link resolver whether you have access. It's the resolver chosen in Zotero's General settings, under Locate.</description>
+		<description id="sf-resolver"/>
+		<hbox>
+			<button id="sf-choose-library" label="Choose your library…"/>
+		</hbox>
+	</groupbox>
+
+	<groupbox id="sf-numbers">
+		<label><html:h2>Your numbers</html:h2></label>
+		<description>Source Finder counts what it does for you, on this computer only: references looked up, where each was found, papers added, linked and opened. Source Finder never sends them, and no reference, title or DOI is in them.</description>
+		<description id="sf-numbers-text"/>
+		<description>You can share them to help improve it. Share opens a page on zoteroplugins.org in your browser that shows exactly what would be sent: these counts, the dates they cover, Source Finder's and Zotero's versions, your operating system, and whether you've added an email or a key (never the email or key itself). Nothing is sent unless you press Send there. Each share holds only what's new since the last one.</description>
+		<hbox>
+			<button id="sf-share" label="Share these numbers…"/>
+			<button id="sf-reset" label="Start counting again"/>
+		</hbox>
+		<description id="sf-share-status"/>
+	</groupbox>
+
+	<groupbox id="sf-stored">
+		<description>Your email and key are kept in Zotero's settings on this computer. The key travels in a request header, never in a web address.</description>
+	</groupbox>
+</vbox>

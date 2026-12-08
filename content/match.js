@@ -133,18 +133,27 @@
   // Where a work appeared, not what it is called.
   const VENUE = /^In\s+\p{Lu}|\b(?:Proceedings|Proc\.|Conference|Workshop|Symposium|Advances in|Transactions|arXiv|CoRR|preprint)\b/u;
 
+  // What a reference says the work is, not part of its title: "(Doctoral dissertation)", "[Data set]".
+  const DESCRIPTOR = /\s*[([](?:doctoral dissertation|ph\.?\s?d\.? (?:thesis|dissertation)|master'?s thesis|thesis|data ?set|computer software|software|computer program)[^)\]]*[)\]]/gi;
+  // A year on its own, "(1962)" or "1962": in author–year styles the title comes next.
+  const YEAR_ALONE = /(?:^|\()(?:1[5-9]|20)\d\d[a-z]?\)?$|\(n\.d\.\)$/;
+
   function titleGuess(text) {
     const s = stripLabel(text)
       .replace(/\b10\.\d{4,9}\/\S+/g, " ")
-      .replace(/https?:\/\/\S+/g, " ");
+      .replace(/https?:\/\/\S+/g, " ")
+      .replace(DESCRIPTOR, "");
     let best = null;
     let index = 0;
+    let afterYear = false;
     for (const seg of s.split(/(?<=[.?!])\s+(?=[A-Z0-9"“'‘(\p{Lu}])|[“”"]/u)) {
-      const t = seg
-        .trim()
-        .replace(/[.,;:]+$/, "")
-        .replace(/,\s*(?:19|20)\d\d$/, "");
+      const raw = seg.trim().replace(/[.,;:]+$/, "");
+      const t = raw.replace(/,\s*(?:19|20)\d\d$/, "");
       if (!t) continue;
+      // The segment right after the year ("Goodfellow, I., … (2016). Deep learning. Cambridge, MA: MIT Press.") is
+      // the title in author–year styles, however short; the place and publisher after it are not.
+      const titleSlot = afterYear;
+      afterYear = YEAR_ALONE.test(raw);
       const words = t.split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w)).length;
       const commas = (t.match(/,/g) || []).length;
       const initials = (t.match(/\b[A-Z]{1,3}\b(?![a-z])/g) || []).length;
@@ -155,7 +164,8 @@
       // Prejudice"); a longer list of names is still a list of names.
       if (names && (index === 0 || commas >= 2)) score -= index === 0 ? 100 : 6;
       if (VENUE.test(t)) score -= 4;
-      if (words >= 3 && (!best || score > best.score)) best = { t, score };
+      if (titleSlot && !names) score += 3;
+      if ((words >= 3 || (titleSlot && words >= 2)) && (!best || score > best.score)) best = { t, score };
       index++;
     }
     return best && best.score >= 3 ? best.t.slice(0, 250) : null;
@@ -248,20 +258,25 @@
     return none("different");
   }
 
-  /** The best of several records for one reference: strong before weak, then by score. */
+  /**
+   * The best of several records for one reference: strong before weak, then by score. The same work from two
+   * sources (by its DOI, or without one by title, first author and year) is offered once, as the record that fits
+   * best, and of two that fit as well the one with an ISBN (a book from Open Library, which Zotero can add by it).
+   */
   function rank(entry, cands) {
-    const seen = new Set();
-    const out = [];
-    for (const c of cands) {
-      const key = c.doi ? `doi:${c.doi}` : `t:${normalize(c.title)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const j = judge(entry, c);
-      if (j.level !== "none") out.push({ work: c, ...j });
-    }
     const order = { strong: 0, weak: 1 };
-    out.sort((a, b) => order[a.level] - order[b.level] || b.score - a.score);
-    return out;
+    // Above 0 when a fits better than b.
+    const better = (a, b) => order[b.level] - order[a.level] || !!a.work.isbn - !!b.work.isbn || a.score - b.score;
+    const keep = new Map();
+    for (const c of cands) {
+      const j = judge(entry, c);
+      if (j.level === "none") continue;
+      const key = c.doi ? `doi:${String(c.doi).toLowerCase()}` : `t:${normalize(c.title)}|${normalize(c.authors?.[0]?.family ?? "")}|${c.year ?? ""}`;
+      const x = { work: c, ...j };
+      const had = keep.get(key);
+      if (!had || better(x, had) > 0) keep.set(key, x);
+    }
+    return [...keep.values()].sort((a, b) => order[a.level] - order[b.level] || b.score - a.score);
   }
 
   /**

@@ -1,6 +1,7 @@
 // What the reader can do with a found source: open it, add it (with its PDF when a free copy exists), get it
-// through their own browser, and link it to the paper that cites it. Everything goes through Zotero's own
-// functions: Add Item by Identifier, Find Full Text, Zotero's open-access lookup, Related items.
+// through their own browser (the publisher's page, their library's link resolver, a library catalogue), and link it
+// to the paper that cites it. Everything goes through Zotero's own functions: Add Item by Identifier, Find Full
+// Text, Zotero's open-access lookup, Library Lookup's resolver, Related items.
 (function (root) {
   "use strict";
   const M = root.SFMatch;
@@ -20,28 +21,100 @@
     dissertation: "thesis",
   };
 
-  function createActions({ library, log }) {
+  const BOOK = new Set(["book", "edited-book", "monograph", "reference-book"]);
+
+  function createActions({ library, lookup, log }) {
     const freeCache = new Map();
     const watches = [];
 
     /**
-     * Whether a free copy exists: always for a paper on arXiv, otherwise when Zotero's open-access lookup knows
-     * one. null when it could not be asked.
+     * A free copy of a work, and where it is:
+     *   { free: true, via: "arXiv", arxiv, found }     on arXiv: the record names it, or Semantic Scholar or arXiv's
+     *                                                  own search finds it (`found`); a preprint, then
+     *   { free: true, via: "Unpaywall" }               Zotero's open-access lookup (its mirror of Unpaywall) knows one
+     *   { free: true, via: "Internet Archive" }        a book free to read online (Open Library)
+     *   { free: false }                                none found; { free: null }: nothing could be asked
+     * with `checked` (the services that answered) and `skipped` (those that refused or didn't answer).
      */
-    async function freeCopy(work) {
-      if (M.arxivOf(work)) return true;
-      const doi = work?.doi;
-      if (!doi) return null;
-      if (freeCache.has(doi)) return freeCache.get(doi);
-      let found = null;
-      try {
-        found = (await Zotero.Utilities.Internal.getOpenAccessPDFURLs(doi)).length > 0;
-        freeCache.set(doi, found);
-      } catch (e) {
-        log(`open-access lookup failed: ${e}`);
+    async function freeCopy(work, { onStep } = {}) {
+      const key = work?.doi || `${M.normalize(work?.title || "")}|${M.normalize(work?.authors?.[0]?.family || "")}`;
+      if (freeCache.has(key)) return freeCache.get(key);
+      const step = (service) => {
+        try {
+          onStep?.(service);
+        } catch {}
+      };
+      const checked = [];
+      const skipped = [];
+      const done = (r) => {
+        // Only a sure answer is kept: a service that refused may answer next time.
+        if (!skipped.length) freeCache.set(key, r);
+        return r;
+      };
+      const arxiv = M.arxivOf(work);
+      if (arxiv) return { free: true, via: "arXiv", arxiv, checked, skipped };
+      if (work?.ebook === "public" && work.openLibrary) return { free: true, via: "Internet Archive", checked, skipped };
+      if (work?.doi) {
+        step("Unpaywall");
+        try {
+          const found = (await Zotero.Utilities.Internal.getOpenAccessPDFURLs(work.doi)).length > 0;
+          checked.push("Unpaywall");
+          if (found) return done({ free: true, via: "Unpaywall", checked, skipped });
+        } catch (e) {
+          log(`open-access lookup failed: ${e}`);
+          skipped.push({ service: "Unpaywall", why: "down", until: null });
+        }
       }
-      return found;
+      // A preprint on arXiv, for anything but a book.
+      if (lookup && work?.title && !BOOK.has(work.type)) {
+        const p = await lookup.preprintOf(work, { onStep });
+        checked.push(...p.checked);
+        skipped.push(...p.skipped);
+        if (p.arxiv) return done({ free: true, via: "arXiv", arxiv: p.arxiv, found: p.via, checked, skipped });
+      }
+      return done({ free: checked.length ? false : null, checked, skipped });
     }
+
+    /** The work's page at its publisher (its DOI), or null. */
+    const publisherURL = (work) => (work?.doi ? `https://doi.org/${work.doi}` : null);
+
+    /**
+     * The work at the reader's library, through the link resolver set in Zotero's settings (General → Locate, the
+     * one Library Lookup uses), or null when none is set.
+     */
+    function libraryURL(work) {
+      const base = Zotero.Prefs.get("openURL.resolver");
+      if (!base || !work) return null;
+      const book = BOOK.has(work.type) || (!work.doi && !!work.isbn);
+      const json = {
+        itemType: book ? "book" : CROSSREF_TO_ZOTERO[work.type] || "journalArticle",
+        title: work.title || "",
+        creators: (work.authors || []).filter((a) => a.family).map((a) => ({ creatorType: "author", lastName: a.family, firstName: a.given || "" })),
+        date: work.year ? String(work.year) : "",
+        DOI: work.doi || "",
+        ISBN: work.isbn || "",
+        ...(book ? {} : { publicationTitle: work.container || "" }),
+      };
+      let co = null;
+      try {
+        co = Zotero.OpenURL.createContextObject(json, "1.0");
+      } catch (e) {
+        log(`OpenURL failed: ${e}`);
+      }
+      if (!co) return null;
+      // As Zotero's own Library Lookup joins them.
+      const join = base.endsWith("?") ? "" : base.includes("login?url=") ? "?" : base.includes("?") ? "&" : "?";
+      return base + join + co;
+    }
+
+    /** A book in library catalogues worldwide (WorldCat): by its ISBN, else its title and author. */
+    function catalogueURL(work) {
+      const q = work?.isbn ? `bn:${work.isbn}` : [work?.title, work?.authors?.[0]?.family].filter(Boolean).join(" ");
+      return `https://search.worldcat.org/search?q=${encodeURIComponent(q)}`;
+    }
+
+    /** The book's page at Open Library (read or borrow it there), or null. */
+    const openLibraryURL = (work) => (work?.openLibrary ? `https://openlibrary.org${work.openLibrary}` : null);
 
     /**
      * The PDF from arXiv, through Zotero's own download (it checks the file is a PDF and names it the way the
@@ -193,8 +266,9 @@
     /**
      * Send the reader to the work's page in their own browser (their library's access applies there), and link
      * the item when the Zotero Connector saves it. Nothing is created here, so the Connector's save is the only copy.
+     * `url`: another page than the publisher's (the library's resolver, Open Library).
      */
-    function openInBrowser(work, citing, entryText, onLinked) {
+    function openInBrowser(work, citing, entryText, onLinked, url) {
       if (work) {
         watches.push({
           doi: work.doi || null,
@@ -204,7 +278,7 @@
           onLinked,
         });
       }
-      Zotero.launchURL(browserURL(work, entryText));
+      Zotero.launchURL(url || browserURL(work, entryText));
     }
 
     /** Called with the IDs of items just added to the library: link any the reader went to fetch. */
@@ -229,7 +303,7 @@
       }
     }
 
-    return { freeCopy, bestFile, open, link, add, findPDF, openInBrowser, onItemsAdded, browserURL };
+    return { freeCopy, bestFile, open, link, add, findPDF, openInBrowser, onItemsAdded, browserURL, publisherURL, libraryURL, catalogueURL, openLibraryURL };
   }
 
   root.SFActions = { createActions };

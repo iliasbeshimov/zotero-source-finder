@@ -129,7 +129,7 @@
 
   // ---------- links and marks
 
-  function createLinker({ library, actions, log }) {
+  function createLinker({ library, actions, log, stats }) {
     let ui = null;
     let version = 1;
     const states = new Map();
@@ -167,6 +167,7 @@
     }
 
     async function openLinked(link) {
+      stats?.bump("citation_opened");
       if (link.fileID) return actions.open(link.fileID);
       const win = Zotero.getMainWindow();
       win.Zotero_Tabs.select("zotero-pane");

@@ -227,3 +227,28 @@ test("a paper about a conference is still found by its title", () => {
   const cand = { title: "Cybernetics, Automata Studies, and the Dartmouth Conference on Artificial Intelligence", authors: [{ family: "Kline" }], year: 2011, type: "journal-article" };
   assert.equal(M.judge(entry, cand).level, "strong");
 });
+
+test("title guesses in author–year styles: the title right after the year, not the place and publisher", () => {
+  const g = (t) => M.titleGuess(t);
+  assert.equal(g("Goodfellow, I., Bengio, Y., & Courville, A. (2016). Deep learning. Cambridge, MA: MIT Press."), "Deep learning");
+  assert.equal(g("Freire, P. (1968). Pedagogia do oprimido. Rio de Janeiro: Paz e Terra."), "Pedagogia do oprimido");
+  assert.equal(g("Nash, J. F. (1950). Non-cooperative games (Doctoral dissertation). Princeton University."), "Non-cooperative games");
+  assert.equal(g("Bush, V. (1945). Science, the endless frontier. Washington, DC: United States Government Printing Office."), "Science, the endless frontier");
+  assert.equal(g("Kuhn, Thomas S. 1962. The Structure of Scientific Revolutions. Chicago: University of Chicago Press."), "The Structure of Scientific Revolutions");
+});
+
+test("the same book from two catalogues is offered once, as the record with an ISBN; another work of that title stays", () => {
+  const entry = "Goodfellow, I., Bengio, Y., & Courville, A. (2016). Deep learning. Cambridge, MA: MIT Press.";
+  const authors = [{ family: "Goodfellow" }, { family: "Bengio" }, { family: "Courville" }];
+  const openAlex = { title: "Deep Learning", authors, year: 2016, type: "book", container: "MIT Press", source: "OpenAlex" };
+  const openLibrary = { title: "Deep Learning", authors, year: 2016, type: "book", isbn: "9780262035613", source: "Open Library" };
+  const other = { title: "Deep Learning", authors: [{ family: "Goodfellow" }, { family: "Kelleher" }], year: 2019, type: "book", source: "OpenAlex" };
+  const ranked = M.rank(entry, [openAlex, other, openLibrary]);
+  assert.deepEqual(
+    ranked.map((r) => [r.work.source, r.work.year]),
+    [
+      ["Open Library", 2016],
+      ["OpenAlex", 2019],
+    ],
+  );
+});
