@@ -15,13 +15,15 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 import tempfile
 
 from playwright.sync_api import sync_playwright
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE.parent.parent / "docs" / "readme"
+ROOT = HERE.parent.parent
+OUT = ROOT / "docs" / "readme"
 
 INK, BLUE, MUTED = "#1c1917", "#2f6fdf", "#78716c"
 FONT = '-apple-system, "SF Pro Display", "Helvetica Neue", system-ui, sans-serif'
@@ -84,7 +86,12 @@ def steps() -> str:
         b.append(f'<div class="abs" style="left:86px;top:{y + 5}px;font-size:21px;color:#57534e;white-space:nowrap">'
                  f'{text}</div>')
     x0 = 400
-    b.append(f'<div class="abs" style="left:{x0}px;top:40px;font-size:16px;font-weight:700;letter-spacing:.1em;'
+    # The plugin's own icon beside the heading (30 px), so the side with three steps reads as Source Finder.
+    logo = re.sub(r"<title>.*?</title>", "", (ROOT / "icon.svg").read_text())
+    logo = logo.replace('width="96" height="96"', 'width="30" height="30"')
+    b.append(f'<div class="abs" style="left:{x0}px;top:32px;width:30px;height:30px;'
+             f'filter:drop-shadow(0 2px 6px rgba(28,25,23,.12))">{logo}</div>')
+    b.append(f'<div class="abs" style="left:{x0 + 38}px;top:40px;font-size:16px;font-weight:700;letter-spacing:.1em;'
              f'color:{BLUE}">WITH SOURCE FINDER</div>')
     b.append(f'<div class="abs" style="left:{x0 + 17}px;top:{y0 + 18}px;height:{dy * 2}px;border-left:3px solid {BLUE}">'
              '</div>')
