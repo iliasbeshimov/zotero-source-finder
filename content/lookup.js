@@ -41,7 +41,7 @@
     return {
       doi: String(m.DOI).toLowerCase(),
       title,
-      authors: people.map((a) => ({ family: a.family || a.name || "", given: a.given || "" })),
+      authors: people.map((a) => ({ family: a.family || a.name || "", given: a.given || "", ...(!a.family && a.name ? { org: true } : {}) })),
       year: typeof dateParts[0] === "number" ? dateParts[0] : null,
       type: m.type || null,
       container: (m["container-title"] && m["container-title"][0]) || "",

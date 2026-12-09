@@ -253,6 +253,10 @@ the paper is then added without a PDF, and the panel offers the publisher's page
   interface. Source Finder reads it defensively (selected text still works without it), but a Zotero update can
   break the marks and the selection-to-entry matching.
 - **Scanned PDFs** without a text layer have no references to find. Zotero detects references on up to 100 pages.
+- **Marks need Zotero to find the reference list.** Where Zotero's reader misses it, selecting a reference still
+  finds the work, adds it and links it to the paper, but nothing in the PDF is marked and its citations don't open
+  the paper. One such paper, an author's manuscript made in Word, had two labels in a flow diagram taken for its
+  references and its real list missed.
 - **Works without a DOI** are added from their Crossref or OpenAlex record. OpenAlex records made from bad OCR can
   carry misspelled names ("Jfirgen Schmidhuber"); one-word names and institutions are dropped, but a misspelling
   is kept.

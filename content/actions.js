@@ -186,7 +186,7 @@
         (work.authors || [])
           .filter((a) => a.family)
           .slice(0, 30)
-          .map((a) => ({ lastName: a.family, firstName: a.given || "", creatorType: "author" })),
+          .map((a) => (a.org ? { name: a.family, creatorType: "author" } : { lastName: a.family, firstName: a.given || "", creatorType: "author" })),
       );
       if (collections.length) item.setCollections(collections);
       await item.saveTx();

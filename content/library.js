@@ -50,7 +50,8 @@
       arxiv: arxivOfItem(item, doi),
       title,
       norm: M.normalize(title),
-      authors: item.getCreators().map((c) => ({ family: c.lastName || c.name || "" })),
+      // A single-field creator ("Cochrane Airways Group") is a body, not a person.
+      authors: item.getCreators().map((c) => ({ family: c.lastName || c.name || "", org: c.fieldMode === 1 })),
       year: year ? Number(year) : null,
       type: item.itemType,
     };
@@ -99,9 +100,8 @@
 
     const preferring = (hits, libraryID) => [...hits].sort((a, b) => (b.libraryID === libraryID) - (a.libraryID === libraryID));
     const sameAuthor = (r, work) => {
-      const a = M.normalize(r.authors[0]?.family || "");
-      const b = M.normalize(work.authors?.[0]?.family || "");
-      return !!a && a === b;
+      const theirs = new Set(M.leadNames(work.authors).map(M.normalize).filter(Boolean));
+      return M.leadNames(r.authors).some((n) => theirs.has(M.normalize(n)));
     };
 
     /** Items for a resolved work: its DOI, its arXiv number, or the same title with the same first author or year. */

@@ -252,3 +252,47 @@ test("the same book from two catalogues is offered once, as the record with an I
     ],
   );
 });
+
+// A Cochrane review as one reader's PDF prints it (with its U+2010 hyphen), and as Crossref and Zotero hold it:
+// "Cochrane Airways Group" first, then the people.
+const cochrane =
+  "26. Crossingham I, Turner S, Ramakrishnan S, Fries A, Gowell M, Yasmin F, et al. Combination fixed‐dose beta agonist and steroid inhaler as required for adults or children with mild asthma. Cochrane Database Syst Rev [Internet]. 2021 [cited 2021 Nov 24];(5). Available from: https://www.cochranelibrary.com/cdsr/doi/10.1002/14651858.CD013518.pub2/full";
+const cochraneTitle = "Combination fixed-dose beta agonist and steroid inhaler as required for adults or children with mild asthma";
+const cochranePeople = [{ family: "Crossingham" }, { family: "Turner" }, { family: "Ramakrishnan" }];
+
+test("a DOI inside a publisher's address: the page word after it is not part of it", () => {
+  const r = M.doiReadings(cochrane);
+  assert.equal(r[0], "10.1002/14651858.cd013518.pub2");
+  assert.ok(r.includes("10.1002/14651858.cd013518.pub2/full"));
+  assert.equal(M.doiReadings("Front Psychol. 2020. https://www.frontiersin.org/articles/10.3389/fpsyg.2020.01234/full")[0], "10.3389/fpsyg.2020.01234");
+  assert.equal(M.doiReadings("https://onlinelibrary.wiley.com/doi/10.1111/jan.12345/abstract.")[0], "10.1111/jan.12345");
+  // A DOI whose own last part is not a page word stays whole.
+  assert.deepEqual(M.doiReadings("doi:10.1000/abc/def123"), ["10.1000/abc/def123"]);
+});
+
+test("the DOI printed in a publisher's address finds the record (its authors aside)", () => {
+  const j = M.judge(cochrane, { doi: "10.1002/14651858.cd013518.pub2", title: cochraneTitle, authors: [{ family: "Someone" }], year: 2021 });
+  assert.equal(j.level, "strong");
+  assert.equal(j.by, "doi");
+});
+
+test("a body before the people (Cochrane): the first person counts as the first author", () => {
+  const rec = (first) => ({ title: cochraneTitle, authors: [first, ...cochranePeople], year: 2021 });
+  // No DOI on the record: only the title, the author and the year can match it.
+  assert.equal(M.judge(cochrane, rec({ family: "Cochrane Airways Group", org: true })).level, "strong");
+  assert.equal(M.judge(cochrane, rec({ family: "Cochrane Airways Group" })).level, "strong"); // known by its name
+  // The body itself, where a reference cites it, still counts.
+  const byGroup = "Cochrane Airways Group. Combination fixed-dose beta agonist and steroid inhaler as required for adults or children with mild asthma. 2021.";
+  assert.equal(M.judge(byGroup, rec({ family: "Cochrane Airways Group", org: true })).level, "strong");
+  // Other people's paper of the same title: not this one.
+  const others = "Smith J, Jones K. Combination fixed-dose beta agonist and steroid inhaler as required for adults or children with mild asthma. 2021.";
+  assert.notEqual(M.judge(others, rec({ family: "Cochrane Airways Group", org: true })).level, "strong");
+});
+
+test("the names a reference may lead with", () => {
+  assert.deepEqual(M.leadNames([{ family: "Delp" }, { family: "Anderson" }]), ["Delp"]);
+  assert.deepEqual(M.leadNames([{ family: "Cochrane Airways Group", org: true }, { family: "Crossingham" }]), ["Cochrane Airways Group", "Crossingham"]);
+  assert.deepEqual(M.leadNames([{ family: "GBD 2019 Collaborators" }, { family: "Vos" }]), ["GBD 2019 Collaborators", "Vos"]);
+  assert.deepEqual(M.leadNames([{ family: "World Health Organization", org: true }]), ["World Health Organization"]);
+  assert.deepEqual(M.leadNames([]), [""]);
+});

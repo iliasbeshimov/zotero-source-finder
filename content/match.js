@@ -60,6 +60,7 @@
 
   const DOI_AT = /\b10\.\d{4,9}\/[^\s"<>]+/i;
   const TAIL = /[.,;:\]'"’”]+$/;
+  const PAGE_WORD = /\/(?:full|abstract|pdf|epdf|pdfdirect|fulltext|full-text|html|meta|summary|references|figures)\/?$/i;
 
   function trimDOI(d) {
     let v = d.replace(TAIL, "");
@@ -80,7 +81,11 @@
     const out = [];
     const add = (d) => {
       const v = trimDOI(d);
-      if (/^10\.\d{4,9}\/\S+$/.test(v) && !out.includes(v)) out.push(v);
+      // A publisher's address can go on past the DOI to name a page: ".../doi/10.1002/14651858.CD013518.pub2/full"
+      // (Cochrane, Frontiers, Wiley). The reading without that word comes first, as written second.
+      let core = v;
+      while (PAGE_WORD.test(core)) core = core.replace(PAGE_WORD, "");
+      for (const x of [core, v]) if (/^10\.\d{4,9}\/\S+$/.test(x) && !out.includes(x)) out.push(x);
     };
     const s = String(text ?? "");
     const m = DOI_AT.exec(s);
@@ -194,6 +199,22 @@
     return ` ${head} `.includes(` ${f} `);
   }
 
+  const ORG_NAME = /\b(?:group|collaboration|collaborators|consortium|committee|investigators|network|society|association|organi[sz]ation|council|panel|task force|working party)\b/i;
+  /** Whether an author is a body, not a person: marked so ({ org: true }), or a name of several words that says so. */
+  const isOrg = (a) => !!a?.org || (/\s/.test(String(a?.family ?? "").trim()) && ORG_NAME.test(a.family));
+
+  /**
+   * The names a reference may lead with: the first author, and when that is a body ("Cochrane Airways Group", which
+   * Crossref puts before the people) the first person too, since references cite the people.
+   */
+  function leadNames(authors) {
+    const list = authors || [];
+    const first = list[0]?.family ?? "";
+    if (!isOrg(list[0])) return [first];
+    const person = list.find((a) => a?.family && !isOrg(a))?.family;
+    return person ? [first, person] : [first];
+  }
+
   // A conference or a proceedings volume, where the reference names one as its venue.
   const EVENT = /\b(?:conference|proceedings|symposium|workshop|congress)\b/i;
   const arxivOfDOI = (doi) => {
@@ -232,8 +253,9 @@
     const share = kw.length ? kw.filter((w) => eWords.has(w)).length / kw.length : 0;
     const long = t.split(" ").length >= 4 || t.length >= 25;
     const inside = long && (` ${e} `.includes(` ${t} `) || (squash(cand.title).length >= 20 && squash(entry).includes(squash(cand.title))));
-    const first = cand.authors?.[0]?.family ?? "";
-    const authorOk = hasName(e, first);
+    const leads = leadNames(cand.authors);
+    const first = leads[0];
+    const authorOk = leads.some((n) => hasName(e, n));
     const years = yearsIn(entry);
     const yearOk = !cand.year || !years.length ? null : years.some((y) => Math.abs(y - cand.year) <= 1);
     const containerOk = !!cand.container && normalize(cand.container).length >= 4 && ` ${e} `.includes(` ${normalize(cand.container)} `);
@@ -254,7 +276,8 @@
     // Close but not certain: offered to the reader, never accepted. The first author must lead the reference; a record
     // with no authors needs the year and nearly the whole title.
     const hasAuthors = !!normalize(first);
-    if (hasAuthors ? share >= 0.6 && leadsWith(entry, first) : share >= 0.8 && yearOk === true) return { level: "weak", by: "close", score };
+    if (hasAuthors ? share >= 0.6 && leads.some((n) => leadsWith(entry, n)) : share >= 0.8 && yearOk === true)
+      return { level: "weak", by: "close", score };
     return none("different");
   }
 
@@ -327,6 +350,7 @@
     yearsIn,
     titleGuess,
     judge,
+    leadNames,
     rank,
     splitSelection,
   };
