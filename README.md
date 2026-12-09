@@ -50,6 +50,22 @@ first author's surname and year, decides. Anything weaker is shown as "Is this i
 nothing is added until you pick one. Two optional [settings](#settings) make the free services answer more: your
 email for Crossref, and a free OpenAlex key.
 
+## Its window
+
+**Tools → Source Finder…** opens a window with what it has found for you:
+
+- four numbers: papers added to your library, PDFs it found, papers linked to the paper that cites them, and papers
+  opened in one click;
+- every reference you looked up, under the paper it's cited in, with what came of it (in your library with its PDF,
+  still to get, or not found) and what to do next: open it, Find PDF, Library Lookup, the publisher's page, Google
+  Scholar, or Report a miss;
+- its settings, the same as in Zotero's settings.
+
+<p align="center"><img src="docs/readme/window.png" width="760" alt="Source Finder's window: since Dec 9, 5 references looked up and 3 found; 2 papers added, 1 PDF found, 2 linked, 1 opened in one click; the references grouped under the paper they are cited in, each with its state (in your library with its PDF, in your library with no PDF yet, no free copy found, not found) and buttons such as Open PDF, Find PDF, Publisher page, Search Google Scholar and Report a miss"></p>
+
+The list is kept on this computer only, in a file in Zotero's data folder (`source-finder/history.json`). Share
+never includes it, and **Clear list** empties it.
+
 ## Where it looks
 
 In this order, each asked only while the ones before it have nothing that fits for certain:
@@ -102,8 +118,8 @@ have no answer.
 
 ## Settings
 
-Optional, in Zotero's **Settings → Source Finder**. Source Finder works without them; they make two of the free
-services answer more.
+Optional, in Zotero's **Settings → Source Finder**, or the Settings tab of its window (**Tools → Source Finder…**).
+Source Finder works without them; they make two of the free services answer more.
 
 - **Your email, for Crossref.** Crossref answers requests that carry an email in its faster lane: 3 searches a
   second instead of 1, in a pool of their own. The email goes to Crossref with each search, and nowhere else.

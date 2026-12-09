@@ -49,6 +49,18 @@
       get: (pref) => String(Zotero.Prefs.get(pref, true) || ""),
       set: (pref, value) => Zotero.Prefs.set(pref, value, true),
     });
+    // The references looked up, for Source Finder's window: on this computer only, in Zotero's data folder, apart
+    // from the counts (history.js).
+    const historyDir = root.PathUtils.join(Zotero.DataDirectory.dir, "source-finder");
+    const historyFile = root.PathUtils.join(historyDir, "history.json");
+    const history = root.SFHistory.createHistory({
+      load: async () => ((await root.IOUtils.exists(historyFile)) ? root.IOUtils.readUTF8(historyFile) : null),
+      save: async (text) => {
+        await root.IOUtils.makeDirectory(historyDir, { ignoreExisting: true });
+        await root.IOUtils.writeUTF8(historyFile, text, { tmpPath: `${historyFile}.tmp` });
+      },
+      log,
+    });
     const linker = root.SFReader.createLinker({ library, actions, log, stats });
 
     // Zotero removes the pane by itself when the plugin stops.
@@ -56,7 +68,7 @@
       pluginID: id,
       id: "source-finder-prefs",
       src: `${rootURI}prefs.xhtml`,
-      scripts: [`${rootURI}content/settings.js`],
+      scripts: [`${rootURI}content/texts.js`, `${rootURI}content/settings.js`],
       label: "Source Finder",
       image: `${rootURI}icon.svg`,
     }).catch((e) => {
@@ -71,7 +83,7 @@
 
     /** What a share page or a report carries about this copy: versions and system, never a setting's value. */
     const about = () => ({ v: version, zotero: Zotero.version, os: Zotero.isWin ? "windows" : Zotero.isMac ? "mac" : "linux" });
-    const ui = root.SFUI.createUI({ lookup, library, actions, linker, log, openSettings, stats, about });
+    const ui = root.SFUI.createUI({ lookup, library, actions, linker, log, openSettings, stats, history, about });
     linker.setUI(ui);
 
     const onSelection = (event) => {
@@ -122,11 +134,62 @@
       const p = prefs();
       return root.SFStats.shareURL({ ...about(), ...d, key: !!p.openAlexKey, email: !!p.mailto });
     };
-    Zotero.SourceFinder = { version, lookup, library, actions, linker, openSettings, prefs, stats, about, shareLink };
+    /** A Report a miss issue for a reference, as the panel's button opens it. */
+    const reportLink = (text, outcome, missed) => root.SFStats.reportURL({ text: root.SFMatch.stripLabel(text), outcome, missed: missed || undefined, ...about() });
+
+    // Source Finder's window: what it found, and its settings. One at a time.
+    const WINDOW = "source-finder:hub";
+    const openWindow = (tab) => {
+      const open = Services.wm.getMostRecentWindow(WINDOW);
+      if (open) {
+        open.focus();
+        if (tab) open.sourceFinderShow?.(tab);
+        return open;
+      }
+      const args = { tab: tab || "found" };
+      args.wrappedJSObject = args;
+      return Zotero.getMainWindow().openDialog(
+        "chrome://source-finder/content/hub.xhtml",
+        "source-finder",
+        "chrome,centerscreen,resizable,dialog=no,width=860,height=700",
+        args,
+      );
+    };
+
+    // Tools → Source Finder…, in each main window, under Zotero's own Plugins item.
+    const menus = new Map();
+    const addToWindow = (win) => {
+      const doc = win?.document;
+      const popup = doc?.getElementById("menu_ToolsPopup");
+      if (!popup || menus.has(win)) return;
+      const item = doc.createXULElement("menuitem");
+      item.id = "source-finder-menu";
+      item.setAttribute("label", "Source Finder…");
+      item.setAttribute("class", "menuitem-iconic");
+      item.setAttribute("image", `${rootURI}icon.svg`);
+      item.addEventListener("command", () => openWindow("found"));
+      const after = doc.getElementById("zotero-atlas-menu") || doc.getElementById("menu_addons");
+      if (after?.parentNode === popup) after.after(item);
+      else popup.appendChild(item);
+      menus.set(win, item);
+    };
+    const removeFromWindow = (win) => {
+      menus.get(win)?.remove();
+      menus.delete(win);
+    };
+    for (const win of Zotero.getMainWindows()) addToWindow(win);
+
+    const strip = (text) => root.SFMatch.stripLabel(text);
+    Zotero.SourceFinder = { version, rootURI, lookup, library, actions, linker, openSettings, prefs, stats, history, about, shareLink, reportLink, openWindow, strip };
     log(`started ${version}`);
 
     return {
+      onMainWindowLoad: addToWindow,
+      onMainWindowUnload: removeFromWindow,
       stop() {
+        for (const win of [...menus.keys()]) removeFromWindow(win);
+        const open = Services.wm.getEnumerator(WINDOW);
+        while (open.hasMoreElements()) open.getNext().close();
         clearInterval(timer);
         Zotero.Notifier.unregisterObserver(notifierID);
         Zotero.Reader.unregisterEventListener("renderTextSelectionPopup", onSelection);

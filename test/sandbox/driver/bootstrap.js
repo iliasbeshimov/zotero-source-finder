@@ -1,4 +1,4 @@
-/* global Zotero, Services, ChromeUtils, IOUtils, Components */
+/* global Zotero, Services, ChromeUtils, IOUtils, PathUtils, Components */
 // End-to-end driver for Source Finder, for the throwaway Zotero in the plugin sandbox only. It plays a reader:
 // opens a paper, selects reference-list entries with the mouse, clicks the panel's buttons, clicks the marks, and
 // hovers a citation. Everything it sees goes to /results/atlas.json, with screenshots in /results/shots.
@@ -211,6 +211,26 @@ async function run() {
     step(`launchURL ${url}`);
   };
   await delay(3000);
+
+  // 0. Source Finder's window before anything was looked up: a few words on how to start, nothing else.
+  try {
+    Zotero.getMainWindow().document.getElementById("source-finder-menu")?.doCommand();
+    const hub0 = await waitFor(() => Services.wm.getMostRecentWindow("source-finder:hub"), 15000);
+    const welcome = hub0 && (await waitFor(() => hub0.document.readyState === "complete" && !hub0.document.getElementById("welcome").hidden && hub0.document.getElementById("welcome"), 10000));
+    check("window, first time: how to start, and no numbers", welcome && hub0.document.getElementById("overview").hidden && /Find source/.test(textOf(welcome)), textOf(welcome));
+    if (hub0) {
+      try {
+        hub0.moveTo(0, 0);
+        hub0.resizeTo(1000, 860);
+      } catch {}
+      await delay(1200);
+      await snapScreen("00-window-first");
+      hub0.close();
+      await delay(500);
+    }
+  } catch (e) {
+    out.errors.push(`window first: ${e?.stack || e}`);
+  }
 
   // 1. Already in the library: [29], added before the paper is opened, not related to it.
   step("phase seed start");
@@ -737,6 +757,116 @@ async function run() {
     Zotero.Prefs.clear("openURL.resolver");
   }
   step("phase limits end");
+
+  // 10. Source Finder's window, from Tools: four numbers, every reference looked up in this paper with what came of
+  // it and what to do next, the filters, its settings, and Clear. The list is a file in Zotero's data folder; the
+  // share page never carries it.
+  step("phase window start");
+  try {
+    const main = Zotero.getMainWindow();
+    const menu = main.document.getElementById("source-finder-menu");
+    check("Tools → Source Finder…", menu?.parentNode?.id === "menu_ToolsPopup" && menu.getAttribute("label") === "Source Finder…", menu?.getAttribute("label") ?? null);
+    await SF.history.flushed();
+    const refs = SF.history.list();
+    out.history = refs.map((e) => ({ text: e.text.slice(0, 50), outcome: e.outcome ?? null, item: !!e.item, file: e.file ?? null, went: e.went ?? null, reported: !!e.reported, free: e.free ?? null }));
+    const ref = (n) => refs.find((e) => e.text.startsWith(`${n} `) || e.text.startsWith(`[${n}]`) || e.text.startsWith(`${n}.`));
+    check("list: [12] found and added with its PDF", ref(12)?.item && ref(12).file === true && ref(12).outcome === "found", out.history);
+    check("list: [23] no free copy, the publisher's page opened, then saved", ref(23)?.went === "publisher" && ref(23).item, out.history);
+    check("list: [5] not found, the miss reported", ref(5)?.outcome === "not_found" && ref(5).reported, out.history);
+    const listFile = PathUtils.join(Zotero.DataDirectory.dir, "source-finder", "history.json");
+    check("the list is a file in Zotero's data folder", await IOUtils.exists(listFile), listFile);
+    const t12 = ref(12)?.work?.title || "";
+    check("the share page's address holds nothing from the list", out.shareURL && t12 && !out.shareURL.toLowerCase().includes(t12.split(" ").slice(0, 3).join(" ").toLowerCase()) && !/Subject|Specific/i.test(out.shareURL), { share: out.shareURL, t12 });
+
+    menu?.doCommand();
+    const hub = await waitFor(() => Services.wm.getMostRecentWindow("source-finder:hub"), 15000);
+    check("the menu item opens Source Finder's window", hub, hub?.document?.title ?? null);
+    if (hub) {
+      const doc = hub.document;
+      await waitFor(() => doc.readyState === "complete" && doc.querySelector(".paper .ref"), 20000);
+      try {
+        hub.moveTo(0, 0);
+        hub.resizeTo(1000, 860);
+      } catch {}
+      await delay(1500);
+      const rows = () => [...doc.querySelectorAll(".ref")].map((r) => ({ state: r.dataset.state, text: textOf(r) }));
+      out.window = {
+        summary: textOf(doc.getElementById("summary")),
+        tiles: [...doc.querySelectorAll(".tile")].map(textOf),
+        chips: [...doc.querySelectorAll(".chip")].map(textOf),
+        head: textOf(doc.querySelector(".paper .head")),
+        rows: rows(),
+      };
+      check("window: a sentence and four numbers", /^Since .+, you looked up \d+ references?, and Source Finder found \d+/.test(out.window.summary) && out.window.tiles.length === 4, out.window);
+      check("window: grouped under the paper they're cited in", out.window.head.includes(String(parent.getField("title")).slice(0, 30)), out.window.head);
+      const r12 = out.window.rows.find((r) => /Subject-Specific/i.test(r.text));
+      check("window: [12] in your library with its PDF, Open PDF", r12?.state === "library" && /In your library, with its PDF/.test(r12.text) && /Open PDF/.test(r12.text), r12);
+      check("window: [5] not found, Search Google Scholar and Report a miss", out.window.rows.some((r) => r.state === "missed" && /Not found/.test(r.text) && /Search Google Scholar/.test(r.text) && /Report a miss/.test(r.text)), out.window.rows);
+      check("window: the list is kept on this computer only", /kept on this computer only and is never shared/.test(textOf(doc.querySelector("footer"))), textOf(doc.querySelector("footer")));
+      await snapScreen("16-window");
+
+      const open12 = [...doc.querySelectorAll(".ref")].find((r) => /Subject-Specific/i.test(r.textContent))?.querySelector("button.primary");
+      if (open12) {
+        const it12 = ref(12)?.item && Zotero.Items.getByLibraryAndKey(ref(12).item.lib, ref(12).item.key);
+        const file12 = it12 && (await it12.getBestAttachment());
+        main.Zotero_Tabs.select("zotero-pane");
+        await delay(500);
+        clickEl(open12);
+        const shown = () => Zotero.Reader.getByTabID(main.Zotero_Tabs.selectedID);
+        const opened = await waitFor(() => file12 && shown()?.itemID === file12.id, 15000);
+        check("window: Open PDF opens the cited paper", opened, { want: file12?.id ?? null, tab: main.Zotero_Tabs.selectedID, item: shown()?.itemID ?? null });
+        hub.focus();
+        await delay(800);
+      }
+
+      const chip = doc.querySelector('.chip[data-chip="missed"]');
+      if (chip) {
+        clickEl(chip);
+        await delay(800);
+        const shown = rows();
+        check("window: Not found shows only those", shown.length > 0 && shown.every((r) => r.state === "missed"), shown);
+        // Report a miss from the window: the same issue as from the panel, with what was searched and what wasn't.
+        const row7 = [...doc.querySelectorAll(".ref")].find((r) => /Neptune/.test(r.textContent));
+        const rep7 = row7 && [...row7.querySelectorAll("button")].find((b) => /^Report a miss/.test(b.textContent));
+        if (rep7) {
+          const before = out.launched.length;
+          clickEl(rep7);
+          await waitFor(() => out.launched.length > before, 5000);
+          const u = out.launched[before] ? new URL(out.launched[before].url) : null;
+          const body = u?.searchParams.get("body") || "";
+          out.windowReport = body.slice(0, 600);
+          check("window: Report a miss says what was searched and what wasn't", /Not found in Crossref/.test(body) && /Not searched: .*OpenAlex/.test(body) && /Neptune RR/.test(body), out.windowReport);
+          const marked = await waitFor(() => [...doc.querySelectorAll(".ref")].find((r) => /Neptune/.test(r.textContent) && /you reported it/.test(r.textContent)), 5000);
+          check("window: the row then says you reported it", marked, rows());
+        }
+        clickEl(doc.querySelector('.chip[data-chip="all"]'));
+        await delay(500);
+      }
+
+      clickEl(doc.getElementById("tab-settings"));
+      await delay(1000);
+      out.windowSettings = { text: textOf(doc.getElementById("settings")).slice(0, 600) };
+      check("window: settings, with the key, the email and the library", !doc.getElementById("settings").hidden && doc.getElementById("key") && doc.getElementById("email") && /OpenAlex: a free API key/.test(out.windowSettings.text), out.windowSettings);
+      doc.getElementById("key").value = "window-key-1";
+      doc.getElementById("key").dispatchEvent(new hub.Event("change"));
+      check("window: the key typed there is Source Finder's setting", Zotero.Prefs.get("extensions.source-finder.openAlexKey", true) === "window-key-1", Zotero.Prefs.get("extensions.source-finder.openAlexKey", true));
+      Zotero.Prefs.clear("extensions.source-finder.openAlexKey", true);
+      doc.getElementById("key").value = "";
+      await snapScreen("17-window-settings");
+
+      clickEl(doc.getElementById("tab-found"));
+      await delay(600);
+      Components.utils.unwaiveXrays(hub).confirm = () => true;
+      clickEl(doc.getElementById("clear"));
+      const cleared = await waitFor(() => !doc.querySelector(".ref") && SF.history.list().length === 0, 10000);
+      check("window: Clear empties the list, and the numbers stay", cleared && doc.querySelectorAll(".tile").length === 4 && SF.stats.counts().n.looked_up > 0, textOf(doc.getElementById("list")));
+      await snapScreen("18-window-cleared");
+      hub.close();
+    }
+  } catch (e) {
+    out.errors.push(`window: ${e?.stack || e}`);
+  }
+  step("phase window end");
 
   Zotero.launchURL = origLaunch;
   out.finalLinks = [...(SF.linker.linksFor(reader) || new Map()).entries()].map(([k, v]) => ({ k, title: v.title, by: v.by, file: !!v.fileID }));

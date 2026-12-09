@@ -40,9 +40,12 @@
 .sf-alert{margin-top:8px;padding:6px 8px;border-radius:6px;background:rgba(217,119,6,.13);border:1px solid rgba(217,119,6,.45)}
 .sf-alert .sf-actions{margin-top:5px}`;
 
-  function createUI({ lookup, library, actions, linker, log, openSettings, stats, about }) {
+  function createUI({ lookup, library, actions, linker, log, openSettings, stats, history, about }) {
     /** Counted on this computer only (stats.js). */
     const count = (name) => stats?.bump(name);
+    /** What came of a reference, for Source Finder's window: on this computer only (history.js). */
+    const note = (ctx, entry, patch) =>
+      Promise.resolve(history?.record(ctx?.citing || null, entry.text, patch)).catch((e) => log(`history: ${e}`));
     const h = (doc, tag, cls, text) => {
       const e = doc.createElement(tag);
       if (cls) e.className = cls;
@@ -215,6 +218,7 @@
       const hits = await library.findWork(work, ctx.citing?.libraryID);
       if (hits.length) {
         count("in_library");
+        note(ctx, entry, { outcome: "found", work, item: Zotero.Items.get(hits[0].id) });
         return inLibrary(row, doc, hits[0], ctx);
       }
       const from = work.source ? `From ${work.source}` : null;
@@ -222,6 +226,7 @@
         fill(row, doc, { title: work.title, metaLine: meta(work), status: `Looking for a free copy${service ? `: ${service}…` : "…"}`, statusClass: "sf-hint", source: from });
       looking(null);
       const copy = await actions.freeCopy(work, { onStep: looking });
+      note(ctx, entry, { outcome: "found", work, free: copy.free ? copy.via : false });
       const book = !work.doi && (work.type === "book" || !!work.isbn);
       count(
         copy.free
@@ -277,6 +282,7 @@
         count("added");
         if (res.file) count("added_with_file");
         if (res.linked) count("linked");
+        note(ctx, entry, { item: res.item, file: !!res.file, linked: !!res.linked, added: true });
         const linkedText = res.linked ? " · linked to this paper" : "";
         if (res.file) {
           notice(`Added “${work.title}” with its ${fileLabel(res.file)}.`);
@@ -306,10 +312,12 @@
       /** Open a page in the browser, and link the item if the reader saves it there with the Zotero Connector. */
       const browser = (url, where = "the publisher's page", kind = "open_publisher") => {
         count(kind);
+        note(ctx, entry, { went: { open_publisher: "publisher", open_library: "library", open_worldcat: "worldcat", open_openlibrary: "openlibrary" }[kind] || "publisher" });
         actions.openInBrowser(work, ctx.citing, entry.text, async (item, linked) => {
           linker.invalidate();
           count("saved_from_browser");
           if (linked) count("linked");
+          note(ctx, entry, { item, linked: !!linked, added: true });
           notice(`Saved “${item.getField("title")}”${linked ? " and linked it" : ""}.`);
           if (!row.isConnected) return;
           const rec = library.recordOf(item);
@@ -416,15 +424,16 @@
         source: missed ? `Not searched: ${missed}.` : null,
         buttons: [
           scholarButton(doc, entry, ctx, "None of these: search Google Scholar"),
-          reportButton(doc, entry, `It offered ${candidates.length === 1 ? "one close record" : `${candidates.length} close records`} to choose from, and none was it.`, missed),
+          reportButton(doc, entry, ctx, `It offered ${candidates.length === 1 ? "one close record" : `${candidates.length} close records`} to choose from, and none was it.`, missed),
         ],
       });
     }
 
     /** A reference it should have found: a GitHub issue, filled in, that the reader checks and posts themselves. */
-    function reportButton(doc, entry, outcome, missed) {
+    function reportButton(doc, entry, ctx, outcome, missed) {
       const b = button(doc, "Report a miss", () => {
         count("reported");
+        note(ctx, entry, { reported: true });
         Zotero.launchURL(root.SFStats.reportURL({ text: M.stripLabel(entry.text), outcome, missed, ...(about?.() || {}) }));
       });
       b.title = "Opens a new issue on GitHub, filled in with this reference and what was searched. It's public: you can edit it before posting.";
@@ -435,6 +444,7 @@
     function scholarButton(doc, entry, ctx, label = "Search Google Scholar") {
       const b = button(doc, label, () => {
         count("scholar");
+        note(ctx, entry, { scholar: true });
         actions.openInBrowser(null, ctx.citing, entry.text);
       });
       b.title = "Google Scholar finds copies on authors' own pages. It has no public API, so Source Finder can't search it for you.";
@@ -462,19 +472,22 @@
         }, true);
       if (r.status === "choose") {
         count("choose");
+        note(ctx, entry, { outcome: "choose", said: `It offered ${r.candidates.length === 1 ? "one close record" : `${r.candidates.length} close records`} to choose from, and none was it.`, missed: missed || null });
         choose(row, doc, r.candidates, entry, ctx, missed);
       } else if (r.status === "not-found") {
         count("not_found");
         const status = `Not found in ${and(r.checked, "or")}.`;
+        note(ctx, entry, { outcome: "not_found", said: status, missed: missed || null });
         fill(row, doc, {
           extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))],
           status,
           statusClass: "sf-warn",
           source: missed ? `Not searched: ${missed}.` : null,
-          buttons: [...(missed ? [again()] : []), scholarButton(doc, entry, ctx), reportButton(doc, entry, status, missed)],
+          buttons: [...(missed ? [again()] : []), scholarButton(doc, entry, ctx), reportButton(doc, entry, ctx, status, missed)],
         });
       } else {
         count("couldnt_search");
+        note(ctx, entry, { outcome: "unchecked", said: `Couldn't search: ${missed}.`, missed: missed || null });
         fill(row, doc, {
           extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))],
           status: `Couldn't search: ${missed}.`,
@@ -580,7 +593,9 @@
               buttons: [
                 button(doc, `Open ${fileLabel(f)}`, async () => {
                   count("opened_pdf");
-                  if (ctx.citing && (await actions.link(ctx.citing, rec.id).catch(() => false))) linker.invalidate();
+                  const linked = ctx.citing ? await actions.link(ctx.citing, rec.id).catch(() => false) : false;
+                  if (linked) linker.invalidate();
+                  note(ctx, list[i], { outcome: "in_library", item: Zotero.Items.get(rec.id), linked: !!linked, opened: true });
                   await actions.open(f.id);
                 }, true),
               ],

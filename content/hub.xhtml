@@ -1,0 +1,96 @@
+<?xml version="1.0"?>
+<!DOCTYPE html>
+<!-- Source Finder's window (Tools → Source Finder…): what it found for you, and its settings. -->
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" windowtype="source-finder:hub"
+  persist="screenX screenY width height sizemode">
+<head>
+  <meta charset="utf-8"/>
+  <title>Source Finder</title>
+  <link rel="stylesheet" href="chrome://source-finder/content/hub.css"/>
+  <script src="chrome://zotero/content/include.js"></script>
+  <script src="chrome://source-finder/content/texts.js"></script>
+  <script src="chrome://source-finder/content/hub.js"></script>
+</head>
+<body>
+  <header>
+    <img id="logo" class="logo" width="22" height="22" alt=""/>
+    <nav class="tabs" role="tablist">
+      <button id="tab-found" class="tab on" type="button" role="tab">What it found</button>
+      <button id="tab-settings" class="tab" type="button" role="tab">Settings</button>
+    </nav>
+  </header>
+
+  <section id="found">
+    <div id="welcome" class="welcome" hidden="hidden">
+      <h1>Nothing here yet</h1>
+      <p>Open a PDF in Zotero, select a reference in its reference list (or hover a citation like [12]), and click
+        <b>Find source</b>. Every reference you look up is listed here, with what came of it.</p>
+    </div>
+    <div id="overview">
+      <p id="summary" class="summary"/>
+      <div id="tiles" class="tiles"/>
+    </div>
+    <div id="browse">
+      <div class="toolbar">
+        <input id="q" type="search" placeholder="Search titles and references"/>
+        <div id="chips" class="chips" role="radiogroup"/>
+      </div>
+      <div id="list" class="list"/>
+    </div>
+    <footer>
+      <span id="foot">This list is kept on this computer only and is never shared.</span>
+      <button id="clear" type="button">Clear list</button>
+    </footer>
+  </section>
+
+  <section id="settings" hidden="hidden">
+    <p class="intro">Source Finder works without anything on this page. Two of the services it searches give more to
+      people who say who they are. Your email goes only to Crossref, and your key only to OpenAlex.</p>
+
+    <div class="group" id="g-openalex">
+      <h2>OpenAlex: a free API key</h2>
+      <p>Without a key, OpenAlex allows about 100 searches a day, shared by everyone on your network, and turns
+        searches away while it's busy. A free key gives you 1,000 a day of your own.</p>
+      <div class="field">
+        <label for="key">Key</label>
+        <input id="key" type="text" spellcheck="false" autocomplete="off" class="mono" placeholder="Paste your OpenAlex key"/>
+        <button id="check" type="button">Check</button>
+      </div>
+      <p id="key-status" class="status"/>
+      <p><button id="get-key" type="button" class="link">Get a free key at openalex.org</button></p>
+    </div>
+
+    <div class="group" id="g-crossref">
+      <h2>Crossref: your email</h2>
+      <p>Crossref answers requests that carry an email in its faster lane: 3 searches a second instead of 1, in a
+        pool of their own.</p>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" type="email" spellcheck="false" placeholder="you@example.edu"/>
+      </div>
+    </div>
+
+    <div class="group" id="g-library">
+      <h2>Your library</h2>
+      <p>When there's no free copy, Library Lookup asks your library's link resolver whether you have access. It's
+        the resolver chosen in Zotero's settings (General → Locate).</p>
+      <p id="resolver" class="status"/>
+      <p><button id="choose-library" type="button">Choose your library…</button></p>
+    </div>
+
+    <div class="group" id="g-numbers">
+      <h2>Your numbers</h2>
+      <p>Counted on this computer only: references looked up, where each was found, papers added, linked and
+        opened. Source Finder never sends them, and no reference, title or DOI is in them.</p>
+      <p id="numbers" class="status"/>
+      <p>Share opens a page on zoteroplugins.org in your browser that shows exactly what would be sent. Nothing is
+        sent unless you press Send there. The list of references is never part of it.</p>
+      <p class="buttons">
+        <button id="share" type="button">Share these numbers…</button>
+        <button id="reset" type="button">Start counting again</button>
+      </p>
+      <p id="share-status" class="status"/>
+    </div>
+  </section>
+</body>
+</html>

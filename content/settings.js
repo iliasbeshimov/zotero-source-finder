@@ -1,55 +1,14 @@
-/* global Zotero, document, setTimeout */
+/* global Zotero, document, setTimeout, SFTexts */
 // Source Finder's settings page (prefs.xhtml; the defaults are in prefs.js): the key check, the day's OpenAlex
-// allowance, the library's resolver, and the reader's own numbers (stats.js) with the button that shares them. The email and the key fields are Zotero's own `preference` fields. Zotero loads
-// this into the settings window.
+// allowance, the library's resolver, and the reader's own numbers (stats.js) with the button that shares them. The
+// email and the key fields are Zotero's own `preference` fields. Zotero loads this into the settings window, after
+// texts.js (the words this page shares with Source Finder's window).
 (() => {
   "use strict";
+  // texts.js, loaded just before into the same scope (Zotero gives a pane's scripts a scope of their own).
+  const { usageLine, PROBLEM, numbersText } = SFTexts;
   // The address OpenAlex gives for it (its API reference, and the page it shows automated visitors).
   const KEY_PAGE = "https://openalex.org/settings/api-key"; // asks to sign in or sign up first
-  const SEARCH_USD = 0.001;
-
-  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const searches = (usd) => Math.floor(usd / SEARCH_USD + 1e-9).toLocaleString();
-
-  /** The day's OpenAlex allowance, as OpenAlex last told it. */
-  function usageLine(u) {
-    if (!u) return null;
-    const left = u.remaining == null ? "" : `; about ${searches(u.remaining)} left today, until ${clock(u.resetAt)}`;
-    return u.keyed
-      ? `The key works: about ${searches(u.limit)} searches a day of your own${left}.`
-      : `Without a key: about ${searches(u.limit)} searches a day for your whole network${left}.`;
-  }
-
-  const PROBLEM = {
-    inactive: "OpenAlex knows this key, but it isn't active yet: open the link in the email OpenAlex sent you, then press Check again.",
-    rejected: "OpenAlex doesn't accept this key. Copy it again from your OpenAlex account's API key page.",
-    limited: "OpenAlex is refusing requests right now. Try again in a minute.",
-    down: "OpenAlex didn't answer. Try again in a minute.",
-  };
-
-  const SOURCE = { crossref: "Crossref", openalex: "OpenAlex", semantic_scholar: "Semantic Scholar", open_library: "Open Library" };
-  const date = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
-  const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-
-  /** The reader's numbers, in two sentences. */
-  function numbersText(c) {
-    const v = (k) => c.n[k] || 0;
-    if (!v("looked_up") && !v("opened_pdf") && !v("citation_opened")) return `Nothing counted yet (since ${date(c.since)}).`;
-    const where = Object.entries(c.n)
-      .filter(([k]) => k.startsWith("found_"))
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, n]) => `${SOURCE[k.slice(6)] || k.slice(6).replace(/_/g, " ")} ${n.toLocaleString()}`);
-    const looked = [
-      `${v("found").toLocaleString()} found${where.length ? ` (${where.join(", ")})` : ""}`,
-      v("picked") ? `${v("picked").toLocaleString()} picked from a list` : null,
-      `${v("not_found").toLocaleString()} not found`,
-    ].filter(Boolean);
-    const opened = v("opened_pdf") + v("citation_opened");
-    return [
-      `Since ${date(c.since)}: ${plural(v("looked_up"), "reference")} looked up: ${looked.join(", ")}.`,
-      `${v("added").toLocaleString()} added (${v("added_with_file").toLocaleString()} with a PDF), ${v("linked").toLocaleString()} linked; papers opened ${plural(opened, "time")}.`,
-    ].join(" ");
-  }
 
   function init(root) {
     if (root.dataset.sfReady) return;
@@ -76,6 +35,7 @@
       show(r.ok ? usageLine(r.usage) || "The key works." : PROBLEM[r.why] || PROBLEM.down);
     });
     $("sf-get-key").addEventListener("command", () => Zotero.launchURL(KEY_PAGE));
+    $("sf-open-hub").addEventListener("command", () => sf()?.openWindow("found"));
 
     const resolver = Zotero.Prefs.get("openURL.resolver");
     $("sf-resolver").textContent = resolver
