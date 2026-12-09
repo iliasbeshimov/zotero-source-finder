@@ -21,9 +21,11 @@ and links it, so clicking <code>[12]</code> opens it. No free copy? It takes you
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT"></a>
 </p>
 
-<p align="center"><img src="docs/readme/demo.gif" width="840" alt="Source Finder in Zotero, in six steps: a reference is selected in a PDF; Find source searches Crossref first, then other catalogues; it is found in Crossref with a free PDF via Unpaywall; Add with PDF adds it and links it to the paper; the citation [12] in the text is marked; one click opens the cited paper in a new tab"></p>
-<p align="center"><sub>Zotero 10 on Linux, recorded from the end-to-end test (the pointer is drawn in). More
-<a href="#screenshots">screenshots</a> below.</sub></p>
+<p align="center"><img src="docs/readme/steps.png" width="840" alt="Getting a cited paper by hand takes six steps: scroll to the references, copy the title, search for it, find a free PDF, download it, drag it into Zotero. With Source Finder, three: select a reference, get its free PDF if there is one, and click the citation to open it"></p>
+
+<p align="center"><img src="docs/readme/click-to-open.png" width="840" alt="In Zotero, the citation [11, 12] in a paper's text is clicked, and the paper it cites, Are Subject-Specific Musculoskeletal Models Robust to the Uncertainties in Parameter Identification?, is open in its own tab"></p>
+<p align="center"><sub>Zotero 10 on Linux, from the end-to-end test (the pointer, outlines and arrow are drawn in).
+Step by step, and more <a href="#screenshots">screenshots</a>, below.</sub></p>
 
 ## What it does
 
@@ -94,6 +96,9 @@ searches with CAPTCHAs, so Source Finder can't search it for you; it is offered 
 have no answer.
 
 ## Screenshots
+
+<p align="center"><img src="docs/readme/demo.gif" width="840" alt="Source Finder in Zotero, in six steps: a reference is selected in a PDF; Find source searches Crossref first, then other catalogues; it is found in Crossref with a free PDF via Unpaywall; Add with PDF adds it and links it to the paper; the citation [12] in the text is marked; one click opens the cited paper in a new tab"></p>
+<p align="center"><sub>Zotero 10 on Linux, recorded from the end-to-end test (the pointer is drawn in).</sub></p>
 
 <table>
 <tr>
@@ -345,17 +350,19 @@ EXTRA_DIR=<this folder>/test/sandbox/build SLOT=61 ATLAS_TIMEOUT=600 \
   sandbox/run.sh atlas 10.0.3 <this folder>/dist/source-finder-<version>.xpi
 ```
 
-The animation at the top is made from the same test: build the driver with `DEMO=1` and it also saves the screen
-at each step, then `python3 test/sandbox/make-demo.py <run>/results` (Pillow) writes `docs/readme/demo.gif` from
-the scenes in [test/sandbox/storyboard.py](test/sandbox/storyboard.py). The screenshots are crops of that run's
-pictures.
+The pictures come from the same test. Build the driver with `DEMO=1` and it also saves the screen at each step;
+then `python3 test/sandbox/make-demo.py <run>/results` (Pillow) writes the animation, `docs/readme/demo.gif`, from the
+scenes in [test/sandbox/storyboard.py](test/sandbox/storyboard.py), and the screenshots are crops of that run's
+pictures. The two pictures at the top are made by `python3 test/sandbox/make-pictures.py <run>/results` (Playwright
+and Pillow): it draws `docs/readme/steps.png`, and makes `docs/readme/click-to-open.png` from a run at twice the
+resolution (`ATLAS_SCALE=2` before `sandbox/run.sh`).
 
 ## Test paper
 
 The end-to-end test and the live check use Akhundov R, Saxby DJ, Diamond LE, Edwards S, Clausen P, Dooley K,
 Blyton S, Snodgrass SJ, "Is subject-specific musculoskeletal modelling worth the extra effort or is generic
 modelling worth the shortcut?", PLOS ONE (2022), https://doi.org/10.1371/journal.pone.0262936, published under
-CC BY 4.0. The PDF is not stored in this repository. The animation also shows the first page of the paper it adds:
+CC BY 4.0. The PDF is not stored in this repository. The animation and the second picture at the top also show the first page of the paper it adds:
 Valente G, Pitto L, Testi D, Seth A, Delp SL, Stagni R, Viceconti M, Taddei F, "Are subject-specific musculoskeletal
 models robust to the uncertainties in parameter identification?", PLOS ONE (2014),
 https://doi.org/10.1371/journal.pone.0112625, CC BY 4.0.
