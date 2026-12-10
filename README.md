@@ -50,7 +50,8 @@ References already in your library are matched and marked as soon as the PDF ope
 number, an item already related to the paper, or the whole title with the first author and year.
 
 No AI, and nothing to sign up for. Matching is deterministic: a printed DOI or arXiv number, or the title plus the
-first author's surname and year, decides. Anything weaker is shown as "Is this it?" with up to three records, and
+first author's surname and year, decides (a letter the PDF's text lost in a long word, as in "infltration", is
+forgiven). Anything weaker is shown as "Is this it?" with up to three records, and
 nothing is added until you pick one. Two optional [settings](#settings) make the free services answer more: your
 email for Crossref, and a free OpenAlex key.
 

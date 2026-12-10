@@ -35,6 +35,38 @@
 
   const squash = (s) => normalize(s).replace(/ /g, "");
 
+  /** a and b differ by one letter at most: one added, dropped or changed. */
+  function oneLetterOff(a, b) {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+    return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+  }
+
+  /**
+   * A title (normalized) inside a reference (normalized), word for word, but for a long word or two a letter off: a
+   * PDF's text can lose a letter ("infltration", where "fi" was one glyph). One such word in eight, at least one; only
+   * words of six letters or more, and never one with a digit, so "Part 1" is never "Part 2" nor 2017 2018.
+   */
+  function nearlyInside(e, t) {
+    const tw = t.split(" ");
+    const ew = e.split(" ");
+    if (tw.length < 5) return false;
+    const allow = Math.max(1, Math.floor(tw.length / 8));
+    for (let s = 0; s + tw.length <= ew.length; s++) {
+      let off = 0;
+      for (let k = 0; k < tw.length && off <= allow; k++) {
+        const a = ew[s + k];
+        const b = tw[k];
+        if (a === b) continue;
+        off += b.length >= 6 && /^[a-z]+$/.test(a) && /^[a-z]+$/.test(b) && oneLetterOff(a, b) ? 1 : allow + 1;
+      }
+      if (off <= allow) return true;
+    }
+    return false;
+  }
+
   const STOP = new Set(
     "a an and are as at be by de del der des di du el en et for from has have i in is it la le les of on or than that the their this to und von was we were what when which with".split(
       " ",
@@ -254,7 +286,7 @@
     const kw = keyWords(cand.title);
     const share = kw.length ? kw.filter((w) => eWords.has(w)).length / kw.length : 0;
     const long = t.split(" ").length >= 4 || t.length >= 25;
-    const inside = long && (` ${e} `.includes(` ${t} `) || (squash(cand.title).length >= 20 && squash(entry).includes(squash(cand.title))));
+    const inside = long && (` ${e} `.includes(` ${t} `) || (squash(cand.title).length >= 20 && squash(entry).includes(squash(cand.title))) || nearlyInside(e, t));
     const leads = leadNames(cand.authors);
     const first = leads[0];
     const authorOk = leads.some((n) => hasName(e, n));
@@ -447,6 +479,7 @@
     depositedEntry,
     depositedDOIs,
     looksLikeReference,
+    nearlyInside,
     fold,
     normalize,
     keyWords,

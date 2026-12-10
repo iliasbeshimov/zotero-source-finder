@@ -97,6 +97,18 @@ test("a word broken at a line end still matches the title", () => {
   assert.equal(M.judge(entry, { ...opensimRecord, doi: null }).level, "strong");
 });
 
+test("a letter lost from the PDF's text ('fi' drawn as one glyph) still matches the title; a number or a short word never", () => {
+  const entry = "13. Pakos EE, Fotopoulos AD, Ioannidis JP. 18F-FDG PET for evaluation of bone marrow infltration in staging of lymphoma: a meta-analysis. J Nucl Med. 2005;46:958-63.";
+  const pakos = { title: "18F-FDG PET for evaluation of bone marrow infiltration in staging of lymphoma: a meta-analysis.", authors: [{ family: "Pakos" }], year: 2005 };
+  assert.equal(M.judge(entry, pakos).level, "strong");
+  assert.equal(M.judge(entry, { ...pakos, title: "18F-FDG PET for evaluation of bone marrow infiltration in staging of leukemia: a meta-analysis." }).level, "weak", "two words off is no longer the title");
+  const n = (s) => M.normalize(s);
+  assert.equal(M.nearlyInside(n("Smith J. Global burden of disease study 2017. Lancet. 2018."), n("Global burden of disease study 2019")), false);
+  assert.equal(M.nearlyInside(n("Roe B. Wound healing in mice, part 1. 2010."), n("Wound healing in mice, part 2")), false);
+  assert.equal(M.nearlyInside(n("Roe B. The role of tape in wound healing. 2010."), n("The role of type in wound healing")), false, "four letters: too short to forgive");
+  assert.equal(M.nearlyInside(n("Roe B. Efficient synthesis of chiral amines. 2010."), n("Eficient synthesis of chiral amines")), true);
+});
+
 test("a review of a cited book is not the book (different author)", () => {
   const entry =
     "30. Zajac FE. Muscle and tendon: properties, models, scaling, and application to biomechanics and motor control. Crit Rev Biomed Eng. 1989; 17(4):359–411.";

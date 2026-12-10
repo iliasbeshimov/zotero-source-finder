@@ -245,6 +245,16 @@ test("a linked PubMed ID: its record at Europe PMC", async () => {
   assert.equal(r.via, "PubMed ID");
 });
 
+test("a title with a letter lost from the PDF's text: Europe PMC again, each word allowed one wrong letter", async () => {
+  const ref = "13. Pakos EE, Fotopoulos AD, Ioannidis JP. 18F-FDG PET for evaluation of bone marrow infltration in staging of lymphoma: a meta-analysis. J Nucl Med. 2005;46:958-63.";
+  const hit = { pmid: "15937306", title: "18F-FDG PET for evaluation of bone marrow infiltration in staging of lymphoma: a meta-analysis.", authorString: "Pakos EE, Fotopoulos AD, Ioannidis JP.", pubYear: "2005", journalTitle: "J Nucl Med" };
+  const { lookup, calls } = fakeNet((url) => (europePMC(url) && decodeURIComponent(url).includes("infltration~1") ? { status: 200, json: { resultList: { result: [hit] } } } : nothing(url)));
+  const r = await lookup.resolve(ref);
+  assert.equal(r.status, "found");
+  assert.equal(r.work.pmid, "15937306");
+  assert.equal(calls.filter((c) => europePMC(c.url)).length, 3, "the phrase, every word, every word with a letter to spare");
+});
+
 test("Europe PMC records: authors with their initials last, a body kept whole", () => {
   const { fromEuropePMC } = require("../content/lookup.js");
   const w = fromEuropePMC({ title: "X.", doi: "10.1/X", pmid: "1", pubYear: "2017", authorString: "Gambarini G, Di Nardo D, Cancer Genome Atlas Research Network." });

@@ -410,7 +410,8 @@
       return (await europePMC(`EXT_ID:${pmid} AND SRC:MED`, 1, notes, checked)) || [];
     }
 
-    /** By title: the title as a phrase, then (no hit) its key words, all of them in the title. */
+    /** By title: the title as a phrase, then (no hit) its key words, all of them in the title, then (no hit) the same
+     * words with one wrong letter allowed in each: a PDF's text can lose one ("infltration", where "fi" was a ligature). */
     async function europePMCSearch(title, notes, checked) {
       const t = title.replace(/["()\[\]{}:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 250);
       if (t.split(" ").length < 3) return [];
@@ -418,7 +419,9 @@
       if (hits === null || hits.length) return hits || [];
       const kw = M.keyWords(t).slice(0, 10);
       if (kw.length < 3) return [];
-      return (await europePMC(`TITLE:(${kw.join(" AND ")})`, 5, notes, checked)) || [];
+      const all = await europePMC(`TITLE:(${kw.join(" AND ")})`, 5, notes, checked);
+      if (all === null || all.length) return all || [];
+      return (await europePMC(`TITLE:(${kw.map((w) => `${w}~1`).join(" AND ")})`, 5, notes, checked)) || [];
     }
 
     async function openAlexByDOI(doi, notes, checked) {
