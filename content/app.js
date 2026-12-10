@@ -61,7 +61,19 @@
       },
       log,
     });
-    const linker = root.SFReader.createLinker({ library, actions, log, stats });
+    // Where references were selected in PDFs whose reference list Zotero missed (spots.js): on this computer only,
+    // in Zotero's data folder.
+    const spotsFile = root.PathUtils.join(historyDir, "spots.json");
+    const spots = root.SFSpots.createSpots({
+      load: async () => ((await root.IOUtils.exists(spotsFile)) ? root.IOUtils.readUTF8(spotsFile) : null),
+      save: async (text) => {
+        await root.IOUtils.makeDirectory(historyDir, { ignoreExisting: true });
+        await root.IOUtils.writeUTF8(spotsFile, text, { tmpPath: `${spotsFile}.tmp` });
+      },
+      log,
+    });
+    const linker = root.SFReader.createLinker({ library, actions, log, stats, spots });
+    spots.onChange(() => linker.invalidate());
 
     // Zotero removes the pane by itself when the plugin stops.
     const pane = Zotero.PreferencePanes.register({
@@ -83,7 +95,7 @@
 
     /** What a share page or a report carries about this copy: versions and system, never a setting's value. */
     const about = () => ({ v: version, zotero: Zotero.version, os: Zotero.isWin ? "windows" : Zotero.isMac ? "mac" : "linux" });
-    const ui = root.SFUI.createUI({ lookup, library, actions, linker, log, openSettings, stats, history, about });
+    const ui = root.SFUI.createUI({ lookup, library, actions, linker, log, openSettings, stats, history, about, spots });
     linker.setUI(ui);
 
     const onSelection = (event) => {
@@ -180,7 +192,7 @@
     for (const win of Zotero.getMainWindows()) addToWindow(win);
 
     const strip = (text) => root.SFMatch.stripLabel(text);
-    Zotero.SourceFinder = { version, rootURI, lookup, library, actions, linker, openSettings, prefs, stats, history, about, shareLink, reportLink, openWindow, strip };
+    Zotero.SourceFinder = { version, rootURI, lookup, library, actions, linker, openSettings, prefs, stats, history, spots, about, shareLink, reportLink, openWindow, strip };
     log(`started ${version}`);
 
     return {

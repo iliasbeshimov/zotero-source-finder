@@ -4,7 +4,7 @@ let app = null;
 
 let chrome = null;
 
-const MODULES = ["match", "stats", "history", "lookup", "library", "actions", "reader", "ui", "app"];
+const MODULES = ["match", "stats", "history", "spots", "lookup", "library", "actions", "reader", "ui", "app"];
 
 // biome-ignore lint/correctness/noUnusedVariables: Zotero calls it
 function install() {}

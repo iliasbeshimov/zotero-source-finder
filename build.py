@@ -29,6 +29,7 @@ FILES = [
     "content/match.js",
     "content/reader.js",
     "content/settings.js",
+    "content/spots.js",
     "content/stats.js",
     "content/texts.js",
     "content/ui.js",

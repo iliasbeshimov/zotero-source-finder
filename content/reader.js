@@ -8,11 +8,17 @@
 // The linker draws a mark over every citation and reference-list entry whose work is already in the library,
 // matched without asking any service. Clicking a marked citation opens the cited PDF. Marks are part of the reader's
 // page, never written into the PDF.
+//
+// Where Zotero missed a reference, the reader's own selection stands in for it (spots.js): marked where it was
+// selected, as the work it turned out to be. No citation in the text points to it.
 (function (root) {
   "use strict";
   const M = root.SFMatch;
   const Zotero = root.Zotero;
+  const { box, pagesOf, positionsOverlap } = root.SFSpots;
   const GREEN = "#12a150";
+  /** A PDF in which Zotero found no references, or hasn't yet. */
+  const NONE = Object.freeze({ references: Object.freeze([]), citations: Object.freeze([]) });
 
   function viewOf(reader) {
     try {
@@ -73,25 +79,6 @@
 
   // ---------- selections
 
-  const box = (r) => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
-  function rectsOverlap(r1, r2) {
-    const a = box(r1);
-    const b = box(r2);
-    const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
-    const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
-    return w > 0 && h > 0 && h >= 0.5 * Math.min(a[3] - a[1], b[3] - b[1]);
-  }
-  function pagesOf(pos) {
-    const out = [{ page: pos.pageIndex, rects: pos.rects || [] }];
-    if (pos.nextPageRects) out.push({ page: pos.pageIndex + 1, rects: pos.nextPageRects });
-    return out;
-  }
-  function positionsOverlap(p, q) {
-    for (const a of pagesOf(p))
-      for (const b of pagesOf(q)) if (a.page === b.page) for (const r1 of a.rects) for (const r2 of b.rects) if (rectsOverlap(r1, r2)) return true;
-    return false;
-  }
-
   /**
    * The references a selection is about: the reference-list entries it touches (each whole, however little of it
    * was selected); else the references of the citations it holds; else, when the text itself reads like a
@@ -127,9 +114,15 @@
     return (att && att.parentItem) || null;
   }
 
+  /** The PDF a reader shows, as spots.js names it: its attachment's "<libraryID>/<key>". */
+  function fileOf(reader) {
+    const att = reader && Zotero.Items.get(reader.itemID);
+    return att && att.key ? `${att.libraryID}/${att.key}` : null;
+  }
+
   // ---------- links and marks
 
-  function createLinker({ library, actions, log, stats }) {
+  function createLinker({ library, actions, log, stats, spots }) {
     let ui = null;
     let version = 1;
     const states = new Map();
@@ -139,8 +132,12 @@
       version++;
     };
 
-    async function compute(reader, ov) {
-      const state = states.get(reader) || { links: new Map(), version: 0, computing: false };
+    /**
+     * The links for one open PDF: Zotero's references matched in the library, and the spots kept for it (spots.js)
+     * as the items they name. A spot on a reference Zotero found and linked gives way to it.
+     */
+    async function compute(reader, ov, kept) {
+      const state = states.get(reader) || { links: new Map(), spots: [], version: 0, ov: null, round: 0, computing: false };
       states.set(reader, state);
       if (state.computing) return;
       state.computing = true;
@@ -157,8 +154,19 @@
           const file = await actions.bestFile(hit.record.id);
           links.set(ref.key, { itemID: hit.record.id, fileID: file ? file.id : null, title: hit.record.title, by: hit.by });
         }
+        const marked = [];
+        for (const s of kept) {
+          if (ov.references.some((r) => links.has(r.key) && positionsOverlap(r.position, s.position))) continue;
+          const item = Zotero.Items.getByLibraryAndKey(s.item.lib, s.item.key);
+          if (!item || item.deleted || !item.isRegularItem() || (citing && item.id === citing.id)) continue;
+          const file = await actions.bestFile(item.id);
+          marked.push({ position: s.position, link: { itemID: item.id, fileID: file ? file.id : null, title: String(item.getField("title") || ""), by: "selected" } });
+        }
         state.links = links;
+        state.spots = marked;
         state.version = at;
+        state.ov = ov;
+        state.round++;
       } catch (e) {
         log(`linking failed: ${e}`);
       } finally {
@@ -236,7 +244,7 @@
       for (let i = 0; i < pages.length; i++) {
         const page = pages[i];
         if (!page?.div || !page.viewport) continue;
-        const sig = `${page.viewport.scale}|${page.viewport.rotation}|${state.version}|${state.links.size}`;
+        const sig = `${page.viewport.scale}|${page.viewport.rotation}|${state.round}`;
         let layer = page.div.querySelector(":scope > .sf-marks");
         if (layer && layer.dataset.sig === sig) continue;
         if (layer) layer.remove();
@@ -265,28 +273,36 @@
             );
           }
         }
-        for (const ref of ov.references) {
-          const l = state.links.get(ref.key);
-          if (!l) continue;
-          for (const part of pagesOf(ref.position)) {
+        // A reference-list entry: a bar down its left side and a pill after its last line, past its widest line: a
+        // selection may stop partway along its last line, and the pill must not cover the rest. A spot's marks say so
+        // in their class (tests).
+        const entry = (position, l, spot) => {
+          for (const part of pagesOf(position)) {
             if (part.page !== i || !part.rects.length) continue;
             const rs = part.rects.map(vp);
             const top = Math.min(...rs.map((r) => r[1]));
             const bottom = Math.max(...rs.map((r) => r[3]));
             const left = Math.min(...rs.map((r) => r[0]));
+            const right = Math.max(...rs.map((r) => r[2]));
             const last = rs[rs.length - 1];
             const label = `${l.fileID ? "Open PDF" : "In your library"}: ${l.title}`;
-            layer.append(markEl(doc, `left:${left - 7}px;top:${top}px;width:3px;height:${bottom - top}px;background:${GREEN};border-radius:2px`, label, () => openLinked(l)));
+            const bar = markEl(doc, `left:${left - 7}px;top:${top}px;width:3px;height:${bottom - top}px;background:${GREEN};border-radius:2px`, label, () => openLinked(l).catch((e) => log(`open failed: ${e}`)));
             const pill = markEl(
               doc,
-              `left:${last[2] + 4}px;top:${(last[1] + last[3]) / 2 - 7}px;height:14px;padding:0 5px;font:600 10px/14px system-ui,sans-serif;color:#fff;background:${l.fileID ? GREEN : "#6b7280"};border-radius:7px;white-space:nowrap`,
+              `left:${right + 4}px;top:${(last[1] + last[3]) / 2 - 7}px;height:14px;padding:0 5px;font:600 10px/14px system-ui,sans-serif;color:#fff;background:${l.fileID ? GREEN : "#6b7280"};border-radius:7px;white-space:nowrap`,
               label,
               () => openLinked(l).catch((e) => log(`open failed: ${e}`)),
             );
             pill.textContent = l.fileID ? "PDF ↗" : "In library";
-            layer.append(pill);
+            if (spot) for (const el of [bar, pill]) el.classList.add("sf-spot");
+            layer.append(bar, pill);
           }
+        };
+        for (const ref of ov.references) {
+          const l = state.links.get(ref.key);
+          if (l) entry(ref.position, l);
         }
+        for (const s of state.spots) entry(s.position, s.link, true);
         page.div.append(layer);
       }
     }
@@ -314,10 +330,12 @@
         if (reader.type !== "pdf") continue;
         open.add(reader);
         watchPopups(reader);
-        const ov = overlaysOf(reader);
+        const kept = spots ? spots.of(fileOf(reader)) : [];
+        const ov = overlaysOf(reader) || (kept.length ? NONE : null);
         if (!ov) continue;
         const state = states.get(reader);
-        if (!state || state.version !== version) await compute(reader, ov);
+        // Again when the library changed, or Zotero has read more pages.
+        if (!state || state.version !== version || state.ov !== ov) await compute(reader, ov, kept);
         draw(reader, ov);
       }
       for (const reader of [...states.keys()]) if (!open.has(reader)) states.delete(reader);
@@ -352,8 +370,13 @@
       return states.get(reader)?.links || null;
     }
 
-    return { tick, invalidate, removeAll, linksFor, setUI: (u) => (ui = u) };
+    /** For tests: the spots marked in an open PDF, as { position, link }. */
+    function spotsFor(reader) {
+      return states.get(reader)?.spots || null;
+    }
+
+    return { tick, invalidate, removeAll, linksFor, spotsFor, setUI: (u) => (ui = u) };
   }
 
-  root.SFReader = { viewOf, overlaysOf, entriesForSelection, citingOf, createLinker, keyOf };
+  root.SFReader = { viewOf, overlaysOf, entriesForSelection, citingOf, fileOf, plainPosition, createLinker, keyOf };
 })(this);

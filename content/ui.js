@@ -40,9 +40,23 @@
 .sf-alert{margin-top:8px;padding:6px 8px;border-radius:6px;background:rgba(217,119,6,.13);border:1px solid rgba(217,119,6,.45)}
 .sf-alert .sf-actions{margin-top:5px}`;
 
-  function createUI({ lookup, library, actions, linker, log, openSettings, stats, history, about }) {
+  function createUI({ lookup, library, actions, linker, log, openSettings, stats, history, about, spots }) {
     /** Counted on this computer only (stats.js). */
     const count = (name) => stats?.bump(name);
+    /**
+     * A reference selected where Zotero found none (ctx.spot), once it is a work in the library: kept, so the linker
+     * marks it where it was selected (spots.js). Never the paper itself.
+     */
+    const keep = (ctx, itemOrID) => {
+      if (!ctx?.spot || !spots) return;
+      const item = typeof itemOrID === "number" ? Zotero.Items.get(itemOrID) : itemOrID;
+      if (!item?.key || item.id === ctx.citing?.id) return;
+      try {
+        spots.remember(ctx.spot.file, { text: ctx.spot.text, position: ctx.spot.position, item: { lib: item.libraryID, key: item.key } });
+      } catch (e) {
+        log(`spot not kept: ${e}`);
+      }
+    };
     /** What came of a reference, for Source Finder's window: on this computer only (history.js). */
     const note = (ctx, entry, patch) =>
       Promise.resolve(history?.record(ctx?.citing || null, entry.text, patch)).catch((e) => log(`history: ${e}`));
@@ -165,6 +179,7 @@
     // ---------- the states of one reference
 
     async function inLibrary(row, doc, record, ctx, { justLinked } = {}) {
+      keep(ctx, record.id);
       const linked = justLinked ?? (ctx.citing ? await actions.link(ctx.citing, record.id).catch(() => false) : false);
       if (linked) linker.invalidate();
       if (linked && justLinked === undefined) count("linked");
@@ -279,6 +294,7 @@
           });
         }
         linker.invalidate();
+        keep(ctx, res.item);
         count("added");
         if (res.file) count("added_with_file");
         if (res.linked) count("linked");
@@ -315,6 +331,7 @@
         note(ctx, entry, { went: { open_publisher: "publisher", open_library: "library", open_worldcat: "worldcat", open_openlibrary: "openlibrary" }[kind] || "publisher" });
         actions.openInBrowser(work, ctx.citing, entry.text, async (item, linked) => {
           linker.invalidate();
+          keep(ctx, item);
           count("saved_from_browser");
           if (linked) count("linked");
           note(ctx, entry, { item, linked: !!linked, added: true });
@@ -583,6 +600,7 @@
       for (let i = 0; i < list.length; i++) {
         if (known[i]) {
           const rec = known[i].record;
+          keep(ctx, rec.id);
           const f = await actions.bestFile(rec.id);
           if (f) {
             fill(rows[i], doc, {
@@ -651,7 +669,14 @@
       const holder = doc.createElement("div");
       append(holder);
       const el = mount(doc, holder);
-      panel(doc, el, sel.entries, { citing: root.SFReader.citingOf(reader) }).catch((e) => log(`panel failed: ${e?.stack || e}`));
+      const ctx = { citing: root.SFReader.citingOf(reader) };
+      // Not one of Zotero's references: where it was selected stands in for it, if it turns out to be in the library.
+      // One reference only, since several split from one selection share its rectangles.
+      const position = params?.annotation?.position;
+      const file = root.SFReader.fileOf(reader);
+      if (sel.from === "text" && sel.entries.length === 1 && position && file && reader.type === "pdf")
+        ctx.spot = { file, text: sel.entries[0].text, position: root.SFReader.plainPosition(position) };
+      panel(doc, el, sel.entries, ctx).catch((e) => log(`panel failed: ${e?.stack || e}`));
     }
 
     /** Zotero's citation popup (shown on hover): the same panel under the reference it shows. */

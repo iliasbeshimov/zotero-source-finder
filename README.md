@@ -198,6 +198,9 @@ release's `updates.json`.
 - **Marks** are drawn over the reader's page, never written into the PDF. A marked citation opens the cited PDF
   when clicked, in place of Zotero's jump to the reference list. Hovering it shows a tooltip naming that PDF;
   Zotero's own citation popup may open too, with the full reference.
+- **Where Zotero's reader misses a reference list**, a reference you select there is marked where you selected it
+  once it's in your library. Where you selected it is kept on this computer, in a file in Zotero's data folder
+  (`source-finder/spots.json`), so the mark is there when you open the PDF again.
 
 ## What it contacts, and when
 
@@ -253,10 +256,10 @@ the paper is then added without a PDF, and the panel offers the publisher's page
   interface. Source Finder reads it defensively (selected text still works without it), but a Zotero update can
   break the marks and the selection-to-entry matching.
 - **Scanned PDFs** without a text layer have no references to find. Zotero detects references on up to 100 pages.
-- **Marks need Zotero to find the reference list.** Where Zotero's reader misses it, selecting a reference still
-  finds the work, adds it and links it to the paper, but nothing in the PDF is marked and its citations don't open
-  the paper. One such paper, an author's manuscript made in Word, had two labels in a flow diagram taken for its
-  references and its real list missed.
+- **Where Zotero's reader misses a reference list**, only the references you select are marked, and its citations
+  don't open them: Zotero pairs a citation with its reference, and here it has none. Select one reference at a
+  time there; a selection holding several is looked up but not marked. One such paper, an author's manuscript made
+  in Word, had two labels in a flow diagram taken for its references and its real list missed.
 - **Works without a DOI** are added from their Crossref or OpenAlex record. OpenAlex records made from bad OCR can
   carry misspelled names ("Jfirgen Schmidhuber"); one-word names and institutions are dropped, but a misspelling
   is kept.
@@ -284,7 +287,7 @@ the paper is then added without a PDF, and the panel offers the publisher's page
 
 ## Tested in Zotero, and not yet
 
-The end-to-end test below runs in Zotero 10.0.3 and covers:
+The end-to-end test below runs in Zotero 10.0.3 and 10.0.10 and covers:
 - selecting a reference-list entry, and selecting citations in the text
 - "Find source", then "Add with PDF"
 - "Open publisher page", then a save arriving and being linked
@@ -306,6 +309,9 @@ The end-to-end test below runs in Zotero 10.0.3 and covers:
 - "Report a miss" on a reference not found: a new GitHub issue filled in with the reference and what was searched
 - the counts kept on this computer, "Your numbers" in the settings, and "Share these numbers": the page's address
   holds the counts after "#" only, never the email or the key, and a second share right away has nothing new
+- a PDF in which Zotero's reader finds no reference list: a reference selected there is found in the library and
+  marked where it was selected, still beside it after zooming in, and marked again when the PDF is opened again and
+  after Source Finder restarts
 
 Not yet run in Zotero:
 - the "Is this it?" choice
@@ -313,8 +319,6 @@ Not yet run in Zotero:
 - the menu for a citation linked to several works
 - a PDF with no parent item
 - group libraries
-- selecting text that Zotero did not recognise as a reference
-- zooming after the marks are drawn
 - Windows and macOS (the test runs on Linux)
 
 ## Check what you install

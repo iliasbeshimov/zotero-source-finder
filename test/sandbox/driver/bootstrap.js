@@ -11,6 +11,8 @@
 //        as the Zotero Connector would save it
 //   [1]  hovered, for Zotero's citation popup
 //   [5]  last, with the catalogues faked: OpenAlex turning searches away, its note, and the settings it opens
+// Then note.pdf (make-note.py): a note citing [29] with no reference list for Zotero's reader to find, where the
+// reference is marked where it was selected.
 const XHTML = "http://www.w3.org/1999/xhtml";
 const SHOTS = "/results/shots";
 const out = { checks: {}, steps: [], errors: [], launched: [], frames: [] };
@@ -140,18 +142,20 @@ function clickEl(el) {
 }
 const buttonIn = (root, label) => [...(root?.querySelectorAll("button.sf-btn") || [])].find((b) => label.test(b.textContent));
 
-function extractPaper() {
+function extractPaper(name = "paper.pdf") {
   const Ci = Components.interfaces;
   const uri = Services.io.newURI(rootURI).QueryInterface(Ci.nsIJARURI);
   const xpi = uri.JARFile.QueryInterface(Ci.nsIFileURL).file;
   const zr = Components.classes["@mozilla.org/libjar/zip-reader;1"].createInstance(Ci.nsIZipReader);
   zr.open(xpi);
   const dest = Zotero.getTempDirectory();
-  dest.append("paper.pdf");
-  zr.extract("paper.pdf", dest);
+  dest.append(name);
+  zr.extract(name, dest);
   zr.close();
   return dest.path;
 }
+// Where make-note.py writes the note's reference: its lines' start and baselines, in PDF points on page 1.
+const NOTE_REF = { x: 72, lines: [400, 386, 372, 358] };
 
 /** An import by DOI as the Zotero Connector or "Add Item by Identifier" would make it: no plugin involved. */
 async function importDOI(doi) {
@@ -871,6 +875,127 @@ async function run() {
   Zotero.launchURL = origLaunch;
   out.finalLinks = [...(SF.linker.linksFor(reader) || new Map()).entries()].map(([k, v]) => ({ k, title: v.title, by: v.by, file: !!v.fileID }));
   await snapScreen("11-end");
+
+  // 11. A PDF whose reference Zotero's reader doesn't find (note.pdf): selected with the mouse, the reference is found
+  // in the library ([29], seeded above) and marked where it was selected, with no click; again when the PDF is opened
+  // again, and after Source Finder restarts, read back from its file.
+  step("phase spots start");
+  try {
+    const noteParent = new Zotero.Item("journalArticle");
+    noteParent.libraryID = Zotero.Libraries.userLibraryID;
+    noteParent.setField("title", "Notes on joint-angle statistics");
+    await noteParent.saveTx();
+    const noteAtt = await Zotero.Attachments.importFromFile({ file: extractPaper("note.pdf"), parentItemID: noteParent.id });
+    const file = `${noteAtt.libraryID}/${noteAtt.key}`;
+    const openNote = async () => {
+      const r = await Zotero.Reader.open(noteAtt.id);
+      await r._initPromise;
+      const v = await waitFor(() => r._internalReader?._primaryView, 30000);
+      await v.initializedPromise;
+      await waitFor(() => v._iframeWindow?.PDFViewerApplication?.pdfViewer?._pages?.[0]?.div, 20000);
+      await delay(2000);
+      // The reference is in the page's lower half, below the window at the reader's starting zoom.
+      await r.navigate({ position: { pageIndex: 0, rects: [[NOTE_REF.x, NOTE_REF.lines.at(-1) - 4, 540, NOTE_REF.lines[0] + 12]] } });
+      await delay(2000);
+      return { r, v };
+    };
+    let { r: nr, v: nv } = await openNote();
+    const types = [];
+    for (const k of Object.keys(nv._processedPageOverlays || {})) for (const o of nv._processedPageOverlays[k] || []) types.push(o.type);
+    check("note: Zotero's reader finds no reference list in it", !types.includes("reference"), types);
+
+    // In window pixels. The reader reads only arrays made in its own window.
+    const clientBox = (v, r) => {
+      const c = v.getClientRect(Components.utils.cloneInto(r, nr._iframeWindow), 0);
+      return { left: Math.min(c[0], c[2]), top: Math.min(c[1], c[3]), right: Math.max(c[0], c[2]), bottom: Math.max(c[1], c[3]) };
+    };
+    // Drag from the start of the reference's first line into its last ("PMID: 27833816.").
+    const nWin = Components.utils.unwaiveXrays(nv._iframeWindow);
+    const first = clientBox(nv, [NOTE_REF.x, NOTE_REF.lines[0], NOTE_REF.x + 1, NOTE_REF.lines[0] + 6]);
+    const last = clientBox(nv, [NOTE_REF.x + 60, NOTE_REF.lines.at(-1), NOTE_REF.x + 61, NOTE_REF.lines.at(-1) + 6]);
+    const [x1, y1, x2, y2] = [first.left + 1, (first.top + first.bottom) / 2, last.left, (last.top + last.bottom) / 2];
+    nWin.focus();
+    nWin.windowUtils.sendMouseEvent("mousemove", x1, y1, 0, 0, 0);
+    nWin.windowUtils.sendMouseEvent("mousedown", x1, y1, 0, 1, 0);
+    for (let i = 1; i <= 10; i++) {
+      nWin.windowUtils.sendMouseEvent("mousemove", x1 + ((x2 - x1) * i) / 10, y1 + ((y2 - y1) * i) / 10, 0, 0, 0);
+      await delay(60);
+    }
+    nWin.windowUtils.sendMouseEvent("mouseup", x2, y2, 0, 1, 0);
+    // This tab's popup: the first paper's tab may still hold one.
+    const popups = (sel) => [...nr._iframeWindow.document.querySelectorAll(sel)];
+    const notePanel = await waitFor(() => popups(".selection-popup .sf-panel").find((p) => /In your library/.test(textOf(p))), 10000);
+    out.notePanel = notePanel ? textOf(notePanel) : { popups: popups(".selection-popup").map(textOf), drag: [x1, y1, x2, y2].map(Math.round) };
+    if (!notePanel) await snapScreen("19-note-no-panel");
+    check("note: the selection shows the panel, the reference in your library", notePanel, out.notePanel);
+
+    const kept = await waitFor(() => SF.spots.of(file).length && SF.spots.of(file), 5000);
+    out.noteSpots = kept;
+    check("note: where it was selected is kept, with the item it is", kept?.length === 1 && kept[0].item.key === seeded.key && kept[0].position.pageIndex === 0, kept);
+
+    // The mark: a bar down the left side of the lines selected, and a pill beside the last of them, past the widest
+    // (the selection stops partway along the last line; the pill doesn't cover the rest of it).
+    const spotMarks = (v) => [...v._iframeWindow.document.querySelectorAll(".sf-mark.sf-spot")];
+    const placed = (v) => {
+      const els = spotMarks(v);
+      const bar = els.find((e) => !e.textContent);
+      const pill = els.find((e) => e.textContent);
+      const pos = Zotero.SourceFinder?.spots.of(file)[0]?.position;
+      if (!bar || !pill || !pos) return null;
+      const lines = pos.rects.map((r) => clientBox(v, r));
+      const block = { left: Math.min(...lines.map((l) => l.left)), top: Math.min(...lines.map((l) => l.top)), bottom: Math.max(...lines.map((l) => l.bottom)), right: Math.max(...lines.map((l) => l.right)) };
+      const end = lines.at(-1);
+      const b = bar.getBoundingClientRect();
+      const p = pill.getBoundingClientRect();
+      const mid = (p.top + p.bottom) / 2;
+      const ok =
+        b.right <= block.left + 1 && b.left >= block.left - 14 && Math.abs(b.top - block.top) < 3 && Math.abs(b.bottom - block.bottom) < 3 && mid > end.top && mid < end.bottom && p.left >= block.right && p.left <= block.right + 12;
+      return { ok, pill, bar: [b.left, b.top, b.bottom].map(Math.round), pillAt: [p.left, p.top, p.bottom].map(Math.round), block: [block.left, block.top, block.bottom, block.right].map(Math.round), lines: pos.rects.length };
+    };
+    let at = await waitFor(() => placed(nv), 10000);
+    out.noteMark = at && { bar: at.bar, pill: at.pillAt, block: at.block, lines: at.lines, label: at.pill.textContent, title: at.pill.title };
+    check("note: marked where it was selected, with no click", at?.ok, out.noteMark);
+    check("note: the mark says PDF and names the work", at && at.pill.textContent === "PDF ↗" && /^Open PDF: Region-of-interest/.test(at.pill.title), out.noteMark);
+    await delay(800);
+    await snapScreen("19-note-marked");
+
+    nr.zoomIn?.();
+    await delay(2500);
+    at = await waitFor(() => placed(nv), 10000);
+    out.noteMarkZoomed = at && { bar: at.bar, pill: at.pillAt, block: at.block };
+    check("note: still beside it after zooming in", at?.ok, out.noteMarkZoomed);
+    await snapScreen("20-note-zoomed");
+
+    const want = pdfOf(seeded);
+    if (at) clickEl(at.pill);
+    const opened29 = at && (await waitFor(() => Zotero.Reader._readers.find((r) => r.itemID === want?.id), 15000));
+    check("note: clicking the mark opens [29]'s PDF", opened29, { want: want?.id ?? null, open: Zotero.Reader._readers.map((r) => r.itemID) });
+
+    await SF.spots.flushed();
+    const spotsFile = PathUtils.join(Zotero.DataDirectory.dir, "source-finder", "spots.json");
+    check("note: kept in a file in Zotero's data folder", await IOUtils.exists(spotsFile), spotsFile);
+
+    const tabs = Zotero.getMainWindow().Zotero_Tabs;
+    if (opened29) tabs.close(opened29.tabID);
+    tabs.close(nr.tabID);
+    await delay(1500);
+    ({ r: nr, v: nv } = await openNote());
+    at = await waitFor(() => placed(nv), 15000);
+    check("note: marked again when it is opened again", at?.ok, at && { bar: at.bar, pill: at.pillAt, block: at.block });
+    await snapScreen("21-note-reopened");
+
+    const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+    const addon = await AddonManager.getAddonByID("source-finder@zoteroplugins.org");
+    await addon.reload();
+    const SF2 = await waitFor(() => Zotero.SourceFinder !== SF && Zotero.SourceFinder, 30000);
+    await SF2?.spots.ready;
+    check("note: read back from the file when Source Finder restarts", SF2?.spots.of(file).length === 1, SF2 ? SF2.spots.of(file) : null);
+    at = await waitFor(() => placed(nv), 15000);
+    check("note: and marked again by it", at?.ok, at && { bar: at.bar, pill: at.pillAt, block: at.block });
+  } catch (e) {
+    out.errors.push(`spots: ${e?.stack || e}`);
+  }
+  step("phase spots end");
 }
 
 async function done() {

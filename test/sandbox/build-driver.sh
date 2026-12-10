@@ -10,8 +10,10 @@ mkdir -p "$out"
 tmp=$(mktemp -d)
 cp "$here/driver/manifest.json" "$here/driver/bootstrap.js" "$tmp/"
 cp "$paper" "$tmp/paper.pdf"
+# A note whose one reference Zotero's reader doesn't find as a reference list (make-note.py).
+python3 "$here/make-note.py" "$tmp/note.pdf"
 # DEMO=1: the driver also saves frames for the README's animation (test/sandbox/make-demo.py).
-files="manifest.json bootstrap.js paper.pdf"
+files="manifest.json bootstrap.js paper.pdf note.pdf"
 if [ "${DEMO:-}" = 1 ]; then : > "$tmp/demo"; files="$files demo"; fi
 rm -f "$out/driver.xpi"
 (cd "$tmp" && zip -q -r "$out/driver.xpi" $files)
