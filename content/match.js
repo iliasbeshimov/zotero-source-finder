@@ -239,10 +239,12 @@
   /**
    * How well a catalogue record fits a reference.
    * @param {string} entry - the reference as printed
-   * @param {{doi?:string,title?:string,authors?:{family:string}[],year?:number,type?:string,container?:string}} cand
+   * @param {{doi?:string,title?:string,authors?:{family:string}[],year?:number,type?:string,container?:string,pmid?:string}} cand
+   * @param {{dois?:string[], pmids?:string[]}} [hints] - identifiers the reference doesn't print but points to: the
+   *   links over it in the PDF, the publisher's own match in its deposited reference list. They count as printed.
    * @returns {{level:'strong'|'weak'|'none', by:string, score:number}}
    */
-  function judge(entry, cand) {
+  function judge(entry, cand, hints) {
     const none = (by) => ({ level: "none", by, score: 0 });
     if (!cand || !cand.title) return none("no title");
     if (cand.type && SKIP_TYPES.has(cand.type)) return none(`type ${cand.type}`);
@@ -259,14 +261,17 @@
     const years = yearsIn(entry);
     const yearOk = !cand.year || !years.length ? null : years.some((y) => Math.abs(y - cand.year) <= 1);
     const containerOk = !!cand.container && normalize(cand.container).length >= 4 && ` ${e} `.includes(` ${normalize(cand.container)} `);
-    const doiEq = !!cand.doi && doiReadings(entry).includes(String(cand.doi).toLowerCase());
+    const doi = String(cand.doi || "").toLowerCase();
+    const pmidEq = !!cand.pmid && !!hints?.pmids?.includes(String(cand.pmid));
+    const doiEq = (!!doi && (doiReadings(entry).includes(doi) || !!hints?.dois?.includes(doi))) || pmidEq;
     const printedArxiv = arxivId(entry);
     const arxivEq = !doiEq && !!printedArxiv && (String(cand.arxiv || "").toLowerCase() === printedArxiv.toLowerCase() || arxivOfDOI(cand.doi) === printedArxiv.toLowerCase());
     const idEq = doiEq || arxivEq;
     const score = share + (inside ? 0.5 : 0) + (authorOk ? 0.3 : 0) + (yearOk ? 0.2 : 0) + (containerOk ? 0.1 : 0) + (idEq ? 1 : 0);
 
-    if (idEq && share >= 0.5) return { level: "strong", by: doiEq ? "doi" : "arxiv", score };
-    if (idEq) return { level: "weak", by: `${doiEq ? "doi" : "arxiv"}, other title`, score };
+    const idBy = pmidEq ? "pmid" : doiEq ? "doi" : "arxiv";
+    if (idEq && share >= 0.5) return { level: "strong", by: idBy, score };
+    if (idEq) return { level: "weak", by: `${idBy}, other title`, score };
     // A chapter cited "In: Roe B, editor. The Big Book…": the book's title is inside the reference and its editor's
     // name too, yet the book is not the work cited. Shown, labelled, never accepted on its own.
     if (inside && inBook(entry, cand)) return { level: "weak", by: "the book it is in", score };
@@ -286,13 +291,13 @@
    * sources (by its DOI, or without one by title, first author and year) is offered once, as the record that fits
    * best, and of two that fit as well the one with an ISBN (a book from Open Library, which Zotero can add by it).
    */
-  function rank(entry, cands) {
+  function rank(entry, cands, hints) {
     const order = { strong: 0, weak: 1 };
     // Above 0 when a fits better than b.
     const better = (a, b) => order[b.level] - order[a.level] || !!a.work.isbn - !!b.work.isbn || a.score - b.score;
     const keep = new Map();
     for (const c of cands) {
-      const j = judge(entry, c);
+      const j = judge(entry, c, hints);
       if (j.level === "none") continue;
       const key = c.doi ? `doi:${String(c.doi).toLowerCase()}` : `t:${normalize(c.title)}|${normalize(c.authors?.[0]?.family ?? "")}|${c.year ?? ""}`;
       const x = { work: c, ...j };
@@ -337,7 +342,110 @@
     );
   }
 
+  // ---------- identifiers a reference points to without printing them
+
+  /**
+   * The identifiers in the links over a reference (publishers link "[CrossRef]", "[PubMed]" and "DOI" to them):
+   * { dois, pmids, arxiv }. Only the first DOI link counts, as for a printed DOI.
+   */
+  function idsOfLinks(urls) {
+    const dois = [];
+    const pmids = [];
+    let arxiv = null;
+    for (const raw of urls || []) {
+      let u = String(raw || "").trim();
+      try {
+        u = decodeURIComponent(u);
+      } catch {}
+      const d = /^https?:\/\/(?:dx\.)?doi\.org\/(10\.\d{4,9}\/\S+)$/i.exec(u);
+      if (d && !dois.length) dois.push(trimDOI(d[1]));
+      const p = /^https?:\/\/(?:www\.)?(?:ncbi\.nlm\.nih\.gov\/(?:pubmed|entrez\/query\.fcgi\?.*list_uids=)\/?|pubmed\.ncbi\.nlm\.nih\.gov\/)(\d{1,9})\b/i.exec(u);
+      if (p && !pmids.includes(p[1])) pmids.push(p[1]);
+      const a = /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/i.exec(u);
+      if (a && !arxiv) arxiv = a[1];
+    }
+    return { dois, pmids, arxiv };
+  }
+
+  /** The PubMed ID a reference prints ("PMID: 18018689"), or null. */
+  function pmidOf(text) {
+    const m = /\bPMID:?\s*(\d{1,9})\b/i.exec(String(text ?? ""));
+    return m ? m[1] : null;
+  }
+
+  /**
+   * One entry of the reference list a publisher deposited with Crossref, as { doi, text, title, author, year }.
+   * The text is the entry as the publisher printed it when it gave that, else its fields one after another.
+   */
+  function depositedEntry(r) {
+    const doi = r && r.DOI ? String(r.DOI).toLowerCase() : null;
+    const title = (r && (r["article-title"] || r["volume-title"] || r["series-title"])) || "";
+    const parts = [r?.author, r?.year, title, r?.["journal-title"], r?.volume, r?.["first-page"]].filter(Boolean);
+    return { doi, text: String(r?.unstructured || parts.join(" ")), title: String(title), author: String(r?.author || ""), year: Number.parseInt(r?.year, 10) || null };
+  }
+
+  /** The surname in a deposited author field, which comes as "Miow", "QH Miow" or "Kuo T.C.": its first word that isn't initials. */
+  function surnameOf(author) {
+    return (
+      String(author || "")
+        .split(/[\s,.;]+/)
+        .find((w) => /\p{Ll}/u.test(w) && w.length >= 2) || ""
+    );
+  }
+
+  /** How surely a deposited entry is this printed reference: 2 sure, 1 likely, 0 not. */
+  function depositedFit(entry, d) {
+    const e = normalize(stripLabel(entry));
+    const eWords = new Set(e.split(" "));
+    const squashed = squash(entry);
+    if (d.title && squash(d.title).length >= 15 && squashed.includes(squash(d.title))) return 2;
+    const years = yearsIn(entry);
+    const yearOk = d.year ? years.some((y) => Math.abs(y - d.year) <= 1) : null;
+    const authorOk = d.author ? hasName(e, surnameOf(d.author)) : null;
+    const kw = keyWords(d.text);
+    const share = kw.length ? kw.filter((w) => eWords.has(w)).length / kw.length : 0;
+    if (share >= 0.7 && yearOk !== false) return 2;
+    if (authorOk && yearOk && share >= 0.4) return 2;
+    if ((authorOk || yearOk) && share >= 0.3) return 1;
+    return 0;
+  }
+
+  /**
+   * The DOIs the publisher's deposited list gives for a printed reference: the entry in the same place in the list
+   * when it fits at all (lists are deposited in printed order), else the one entry that fits surely.
+   * @param {string} entry - the reference as printed
+   * @param {object[]} deposited - Crossref's "reference" list for the citing paper
+   * @param {number|null} index - the reference's printed number
+   */
+  function depositedDOIs(entry, deposited, index) {
+    const list = (deposited || []).map(depositedEntry);
+    if (!list.length) return [];
+    const at = Number.isInteger(index) && index >= 1 && index <= list.length ? list[index - 1] : null;
+    if (at && at.doi && depositedFit(entry, at) >= 1) return [at.doi];
+    const sure = list.filter((d) => d.doi && depositedFit(entry, d) === 2);
+    return sure.length === 1 ? [sure[0].doi] : [];
+  }
+
+  /**
+   * The publisher's own text of a printed reference that was cut short (Zotero's reader sometimes stops the last
+   * entry of a list mid-title): the entry at the same number in its deposited list, when the printed text has no year
+   * and holds that entry's author. Null when the printed reference looks whole or nothing fits.
+   */
+  function depositedCompletion(entry, deposited, index) {
+    if (!Number.isInteger(index) || index < 1 || !deposited || index > deposited.length) return null;
+    if (yearsIn(entry).length) return null;
+    const at = depositedEntry(deposited[index - 1]);
+    const surname = surnameOf(at.author);
+    if (!surname || !hasName(normalize(stripLabel(entry)), surname)) return null;
+    return at.text || null;
+  }
+
   const api = {
+    idsOfLinks,
+    depositedCompletion,
+    pmidOf,
+    depositedEntry,
+    depositedDOIs,
     looksLikeReference,
     fold,
     normalize,

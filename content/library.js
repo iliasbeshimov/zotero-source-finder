@@ -126,9 +126,10 @@
      * related to the citing paper (the reader confirmed those, so a close match is enough); or a strong match on
      * the whole title, first author and year.
      */
-    async function findEntry(entryText, { relatedIDs = [], libraryID } = {}) {
+    async function findEntry(entryText, { relatedIDs = [], libraryID, dois = [] } = {}) {
       await ensure();
-      for (const doi of M.doiReadings(entryText)) {
+      // The DOI it prints, then the one its link points to.
+      for (const doi of [...M.doiReadings(entryText), ...dois]) {
         const hits = byDOI.get(doi);
         if (hits?.length) return { record: preferring(hits, libraryID)[0], by: "doi" };
       }

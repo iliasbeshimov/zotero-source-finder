@@ -182,6 +182,10 @@
       set("date", work.year);
       set("publicationTitle", work.container);
       set("DOI", work.doi);
+      set("url", work.url);
+      // Where the record came from, as Zotero's own translators say it ("Crossref", "Europe PMC").
+      set("libraryCatalog", work.source);
+      if (work.pmid) set("extra", `PMID: ${work.pmid}`);
       item.setCreators(
         (work.authors || [])
           .filter((a) => a.family)
@@ -193,56 +197,82 @@
       return item;
     }
 
+    // How long adding waits for the PDF. A slow or failing server (a repository timing out again and again) would
+    // otherwise hold the row for many minutes. The download goes on, and the PDF lands on the item when it comes.
+    const PDF_WAIT = 90 * 1000;
+
     /**
      * Add a work to the library the way Add Item by Identifier does (which also saves a free PDF when Zotero's
      * "download associated files" setting is on, the default), then Find Full Text if no file came, then link it.
+     * `pending`: the item is in, its PDF still on its way after PDF_WAIT.
      */
     async function add(work, citing, { pdf = true } = {}) {
       const { libraryID, collections } = target(citing);
       library.invalidate();
       const have = (await library.findWork(work, libraryID)).find((r) => r.libraryID === libraryID);
-      let item = have ? Zotero.Items.get(have.id) : null;
-      const created = !item;
+      const created = !have;
       const arxiv = M.arxivOf(work);
-      if (!item) {
-        // An arXiv preprint through arXiv's own record first (Zotero's arXiv import brings the PDF), then its DOI.
-        const preprint = M.arxivOfDOI(work.doi);
-        const identifiers = [
-          preprint && { arXiv: preprint },
-          work.doi && { DOI: work.doi },
-          !work.doi && arxiv && { arXiv: arxiv },
-          !work.doi && !arxiv && work.isbn && { ISBN: work.isbn },
-        ].filter(Boolean);
-        for (const identifier of identifiers) {
-          try {
-            const t = new Zotero.Translate.Search();
-            t.setIdentifier(identifier);
-            t.setTranslator(await t.getTranslators());
-            const items = await t.translate({ libraryID, collections: collections.length ? collections : false, saveAttachments: pdf });
-            item = items[0] || null;
-          } catch (e) {
-            log(`identifier lookup failed for ${JSON.stringify(identifier)}: ${e}`);
+      const job = (async () => {
+        let item = have ? Zotero.Items.get(have.id) : null;
+        if (!item) {
+          // An arXiv preprint through arXiv's own record first (Zotero's arXiv import brings the PDF), then its DOI;
+          // without one, its PubMed ID, arXiv number or ISBN.
+          const preprint = M.arxivOfDOI(work.doi);
+          const identifiers = [
+            preprint && { arXiv: preprint },
+            work.doi && { DOI: work.doi },
+            !work.doi && work.pmid && { PMID: String(work.pmid) },
+            !work.doi && arxiv && { arXiv: arxiv },
+            !work.doi && !arxiv && work.isbn && { ISBN: work.isbn },
+          ].filter(Boolean);
+          for (const identifier of identifiers) {
+            try {
+              const t = new Zotero.Translate.Search();
+              t.setIdentifier(identifier);
+              t.setTranslator(await t.getTranslators());
+              const items = await t.translate({ libraryID, collections: collections.length ? collections : false, saveAttachments: pdf });
+              item = items[0] || null;
+            } catch (e) {
+              log(`identifier lookup failed for ${JSON.stringify(identifier)}: ${e}`);
+            }
+            if (item) break;
           }
-          if (item) break;
+          if (!item) item = await fromMetadata(work, libraryID, collections);
         }
-        if (!item) item = await fromMetadata(work, libraryID, collections);
-      }
-      let file = await bestFile(item.id);
-      if (!file && pdf) {
-        try {
-          file = (await Zotero.Attachments.addAvailableFile(item)) || null;
-        } catch (e) {
-          log(`Find Full Text failed: ${e}`);
+        let file = await bestFile(item.id);
+        if (!file && pdf) {
+          try {
+            file = (await Zotero.Attachments.addAvailableFile(item)) || null;
+          } catch (e) {
+            log(`Find Full Text failed: ${e}`);
+          }
         }
+        if (!file && pdf) file = await arxivPDF(item, arxiv);
+        return { item, file };
+      })();
+      let got = await Promise.race([job, Zotero.Promise.delay(PDF_WAIT).then(() => null)]);
+      let pending = false;
+      if (!got) {
+        // Still going: the record is saved before its PDF is fetched, so it is in the library by now.
+        library.invalidate();
+        const hit = (await library.findWork(work, libraryID).catch(() => [])).find((r) => r.libraryID === libraryID);
+        if (hit) {
+          got = { item: Zotero.Items.get(hit.id), file: null };
+          pending = true;
+          job.then(
+            () => library.invalidate(),
+            (e) => log(`add finished with an error: ${e}`),
+          );
+        } else got = await job;
       }
-      if (!file && pdf) file = await arxivPDF(item, arxiv);
+      const { item, file } = got;
       // The item is in the library by now: a failed link must not report the add as failed.
       const linked = await link(citing, item.id).catch((e) => {
         log(`linking failed: ${e}`);
         return false;
       });
       library.invalidate();
-      return { item, file, created, linked };
+      return { item, file, created, linked, pending };
     }
 
     async function findPDF(itemID) {

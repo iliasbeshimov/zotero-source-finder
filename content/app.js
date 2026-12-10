@@ -192,7 +192,7 @@
     for (const win of Zotero.getMainWindows()) addToWindow(win);
 
     const strip = (text) => root.SFMatch.stripLabel(text);
-    Zotero.SourceFinder = { version, rootURI, lookup, library, actions, linker, openSettings, prefs, stats, history, spots, about, shareLink, reportLink, openWindow, strip };
+    Zotero.SourceFinder = { version, rootURI, lookup, library, actions, linker, openSettings, prefs, stats, history, spots, about, shareLink, reportLink, openWindow, strip, reader: root.SFReader, match: root.SFMatch };
     log(`started ${version}`);
 
     return {

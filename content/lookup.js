@@ -10,6 +10,9 @@
 //    without a key are turned away while its search cluster is busy. A free key gives $1 a day of one's own.
 //  - Semantic Scholar: without a key, one pool for everyone without one; often busy.
 //  - Open Library: 1 request a second. arXiv: one request every 3 seconds, one at a time.
+//  - Europe PMC (PubMed and more, life sciences): no key, no published limit; paced to about 6 a second.
+// A citing paper with a DOI often has its reference list deposited with Crossref by its publisher, each entry with
+// the DOI the publisher matched to it: one free request per paper, and the DOIs it gives are checked like printed ones.
 // A service that refuses is skipped for a while, not waited for, and the result names it: a refusal is never
 // "not found". The OpenAlex key goes in a header, never in an address (addresses are logged, and debug logs get
 // shared); the contact email is left out of the log.
@@ -25,6 +28,7 @@
   const S2 = "https://api.semanticscholar.org/graph/v1";
   const OPEN_LIBRARY = "https://openlibrary.org";
   const ARXIV = "https://export.arxiv.org/api/query";
+  const EUROPE_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search";
   const CROSSREF_SELECT = "DOI,title,subtitle,author,editor,issued,type,container-title,ISBN";
   const S2_FIELDS = "title,year,authors,externalIds,venue,journal,publicationTypes";
   const OPEN_LIBRARY_FIELDS = "key,title,subtitle,author_name,first_publish_year,isbn,publisher,ebook_access";
@@ -94,6 +98,35 @@
       container: (p.journal && p.journal.name) || p.venue || "",
       arxiv: ids.ArXiv || null,
       source: "Semantic Scholar",
+    };
+  }
+
+  /** A Europe PMC result ("lite") as a candidate record. Its authors come as one string: "Gambarini G, Di Nardo D". */
+  function fromEuropePMC(r) {
+    if (!r || !r.title) return null;
+    const authors = String(r.authorString || "")
+      .replace(/\.$/, "")
+      .split(/,\s*/)
+      .map((a) => a.trim())
+      .filter(Boolean)
+      .map((a) => {
+        const parts = a.split(/\s+/);
+        // "Di Nardo D": the initials last. A name without initials is a body ("Cancer Genome Atlas Research Network").
+        return parts.length >= 2 && /^[A-Z]{1,4}$/.test(parts[parts.length - 1])
+          ? { family: parts.slice(0, -1).join(" "), given: parts[parts.length - 1] }
+          : { family: a, given: "", org: true };
+      });
+    return {
+      doi: r.doi ? String(r.doi).toLowerCase() : null,
+      title: String(r.title).replace(/\.$/, ""),
+      authors,
+      year: Number.parseInt(r.pubYear, 10) || null,
+      type: r.pubType === "book" ? "book" : "journal-article",
+      container: r.journalTitle || "",
+      pmid: r.pmid || null,
+      // Its page at Europe PMC: the only address a record from outside PubMed (Agricola, Chinese journals) has.
+      url: r.source && r.id ? `https://europepmc.org/article/${r.source}/${r.id}` : null,
+      source: "Europe PMC",
     };
   }
 
@@ -189,6 +222,7 @@
     const s2Queue = paced(() => 1100);
     const openLibraryQueue = paced(() => 1050);
     const arxivQueue = paced(() => 3100);
+    const europePMCQueue = paced(() => 160);
 
     // One Crossref request at a time, everywhere in this Zotero, spaced to Crossref's limits for its kind.
     let crossrefChain = Promise.resolve();
@@ -319,22 +353,72 @@
       return null;
     }
 
+    // Crossref turns a search away for a short while when this network asks too often. A wait that short is
+    // worth it: skipping Crossref often means not finding the reference at all.
+    const SHORT_WAIT = 25 * 1000;
     async function crossrefSearch(text, notes, checked) {
-      const held = refusing("Crossref", "search");
+      let held = refusing("Crossref", "search");
+      if (held && held.until - now() <= SHORT_WAIT) {
+        await wait(Math.max(0, held.until - now()));
+        held = refusing("Crossref", "search");
+      }
       if (held) {
         notes.set("Crossref", held.why);
         return [];
       }
       const q = encodeURIComponent(text.slice(0, SEARCH_CHARS));
-      const r = await crossref(`/works?rows=5&select=${CROSSREF_SELECT}&query.bibliographic=${q}`);
+      const path = `/works?rows=5&select=${CROSSREF_SELECT}&query.bibliographic=${q}`;
+      let r = await crossref(path);
+      if (r.status === 429) {
+        // Refused even after the retry: the next references of this batch hold back too, and this one asks again
+        // once the while is over.
+        refusals.set("Crossref", { why: "limited", until: now() + 20 * 1000, scope: "search" });
+        await wait(20 * 1000);
+        r = await crossref(path);
+      }
       if (r.status === 200) {
         checked.add("Crossref");
         return ((r.json && r.json.message && r.json.message.items) || []).map(fromCrossref).filter(Boolean);
       }
-      // Refused even after the retry: let the next references of this batch skip it for a little while.
       if (r.status === 429) refusals.set("Crossref", { why: "limited", until: now() + 20 * 1000, scope: "search" });
       fail(notes, "Crossref", r);
       return [];
+    }
+
+    // The reference lists publishers deposited, by the citing paper's DOI: [] when it has none (or no answer).
+    const deposited = new Map();
+    function depositedList(doi) {
+      const key = String(doi || "").toLowerCase().trim();
+      if (!/^10\.\d{4,9}\/\S+$/.test(key)) return Promise.resolve([]);
+      if (!deposited.has(key)) {
+        const p = crossref(`/works/${encodeURIComponent(key)}`).then((r) => {
+          if (r.status !== 200) deposited.delete(key);
+          return r.status === 200 ? (r.json && r.json.message && r.json.message.reference) || [] : [];
+        });
+        deposited.set(key, p);
+      }
+      return deposited.get(key);
+    }
+
+    async function europePMC(query, size, notes, checked) {
+      const url = `${EUROPE_PMC}?format=json&resultType=lite&pageSize=${size}&query=${encodeURIComponent(query)}`;
+      const r = await bestEffort("Europe PMC", europePMCQueue, url, notes, checked);
+      return r && r.status === 200 ? ((r.json && r.json.resultList && r.json.resultList.result) || []).map(fromEuropePMC).filter(Boolean) : null;
+    }
+
+    async function europePMCByPMID(pmid, notes, checked) {
+      return (await europePMC(`EXT_ID:${pmid} AND SRC:MED`, 1, notes, checked)) || [];
+    }
+
+    /** By title: the title as a phrase, then (no hit) its key words, all of them in the title. */
+    async function europePMCSearch(title, notes, checked) {
+      const t = title.replace(/["()\[\]{}:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 250);
+      if (t.split(" ").length < 3) return [];
+      const hits = await europePMC(`TITLE:"${t}"`, 5, notes, checked);
+      if (hits === null || hits.length) return hits || [];
+      const kw = M.keyWords(t).slice(0, 10);
+      if (kw.length < 3) return [];
+      return (await europePMC(`TITLE:(${kw.join(" AND ")})`, 5, notes, checked)) || [];
     }
 
     async function openAlexByDOI(doi, notes, checked) {
@@ -370,7 +454,10 @@
     /**
      * The work one reference cites. Each source is asked only while nothing fits for certain.
      * @param {string} entry - the reference as printed
-     * @param {{onStep?: (service:string) => void}} [options] - told each source as it is asked
+     * @param {{onStep?: (service:string) => void, hints?: {dois?:string[], pmids?:string[], arxiv?:string|null, index?:number|null},
+     *   citingDOI?: string|null}} [options] - onStep is told each source as it is asked; hints are the identifiers in
+     *   the links over the reference (match.js idsOfLinks) and its printed number; citingDOI is the DOI of the paper
+     *   whose reference it is, for its publisher's deposited list
      * @returns {Promise<(
      *   {status:'found', work:object, by:string} |
      *   {status:'choose', candidates:{work:object, by:string, score:number}[]} |
@@ -380,8 +467,8 @@
      *   checked: the sources that answered; skipped: those that refused ("limited", "busy", "daily") or didn't
      *   answer ("down").
      */
-    async function resolve(entry, { onStep } = {}) {
-      const text = M.stripLabel(entry).slice(0, 1200);
+    async function resolve(entry, { onStep, hints = {}, citingDOI = null } = {}) {
+      let text = M.stripLabel(entry).slice(0, 1200);
       const notes = new Map();
       const checked = new Set();
       const step = (service) => {
@@ -389,12 +476,35 @@
           onStep?.(service);
         } catch {}
       };
+      // Identifiers the reference points to without printing them: the links over it in the PDF, and the DOI its
+      // publisher matched to it in the list it deposited. Checked like a printed DOI: the record's title must be in
+      // the reference.
+      const linked = (hints.dois || []).map((d) => String(d).toLowerCase());
+      let listed = [];
+      const printed = M.doiReadings(text).slice(0, 3);
+      if (citingDOI) {
+        try {
+          // Its printed number, from the reader or else from its label ("12.", "[12]").
+          const label = /^\s*\[?(\d{1,4})[\].)]?\s/.exec(String(entry));
+          const index = Number.isInteger(hints.index) ? hints.index : label ? Number(label[1]) : null;
+          const list = await depositedList(citingDOI);
+          // A reference cut short: searched and judged with the publisher's own text of it.
+          const rest = M.depositedCompletion(entry, list, index);
+          if (rest) text = `${text} ${rest}`.slice(0, 1200);
+          listed = M.depositedDOIs(rest ? `${entry} ${rest}` : entry, list, index);
+        } catch {}
+      }
+      const ids = {
+        dois: [...new Set([...linked, ...listed])],
+        pmids: [...new Set([...(hints.pmids || []), M.pmidOf(text)].filter(Boolean).map(String))],
+      };
       const pool = [];
-      const best = () => M.rank(text, pool);
+      const best = () => M.rank(text, pool, ids);
       const strong = () => best().find((x) => x.level === "strong");
 
-      // 1. The DOI the reference prints, each reading in turn; OpenAlex for DOIs Crossref does not hold (DataCite).
-      for (const doi of M.doiReadings(text).slice(0, 3)) {
+      // 1. The DOI the reference prints, each reading in turn, then the ones it points to; OpenAlex for DOIs Crossref
+      //    does not hold (DataCite).
+      for (const doi of [...new Set([...printed, ...ids.dois])]) {
         step("Crossref");
         let c = await crossrefByDOI(doi, notes, checked);
         if (!c) {
@@ -404,8 +514,14 @@
         if (c) pool.push(c);
         if (strong()) break;
       }
+      // 1b. A PubMed ID, printed or linked: its record at Europe PMC (with its DOI when it has one).
+      for (const pmid of ids.pmids.slice(0, 2)) {
+        if (strong()) break;
+        step("Europe PMC");
+        pool.push(...(await europePMCByPMID(pmid, notes, checked)));
+      }
       // 2. An arXiv number: its DataCite DOI, through OpenAlex.
-      const arxiv = M.arxivId(text);
+      const arxiv = M.arxivId(text) || hints.arxiv || null;
       if (!strong() && arxiv && /^\d{4}\.\d{4,5}$/.test(arxiv)) {
         step("OpenAlex");
         const c = await openAlexByDOI(`10.48550/arxiv.${arxiv}`, notes, checked);
@@ -416,8 +532,13 @@
         step("Crossref");
         pool.push(...(await crossrefSearch(text, notes, checked)));
       }
-      // 4–6. By title: OpenAlex, then Semantic Scholar's title match, then Open Library for what reads like a book.
+      // 4–7. By title: Europe PMC (free, no daily allowance), OpenAlex, then Semantic Scholar's title match, then
+      //      Open Library for what reads like a book.
       const title = M.titleGuess(text);
+      if (title && !strong()) {
+        step("Europe PMC");
+        pool.push(...(await europePMCSearch(title, notes, checked)));
+      }
       if (title && !strong()) {
         step("OpenAlex");
         pool.push(...(await openAlexSearch(title, notes, checked)));
@@ -435,7 +556,19 @@
       const ranked = best();
       const top = ranked[0];
       // The same work under two DOIs (preprint and published version): the best fit, which names the reference's.
-      if (top && top.level === "strong") return { status: "found", work: top.work, by: top.by, ...extra };
+      if (top && top.level === "strong") {
+        const doi = String(top.work.doi || "").toLowerCase();
+        const via = printed.includes(doi)
+          ? "printed DOI"
+          : linked.includes(doi)
+            ? "PDF link"
+            : listed.includes(doi)
+              ? "publisher's list"
+              : top.work.pmid && ids.pmids.includes(String(top.work.pmid))
+                ? "PubMed ID"
+                : "search";
+        return { status: "found", work: top.work, by: top.by, via, ...extra };
+      }
       if (ranked.length) return { status: "choose", candidates: ranked.slice(0, 3).map(({ work, by, score }) => ({ work, by, score })), ...extra };
       if (!checked.size && notes.size) {
         return { status: "unchecked", services: [...notes.keys()], limited: [...notes].filter(([, why]) => why !== "down").map(([s]) => s), ...extra };
@@ -511,10 +644,10 @@
       };
     }
 
-    return { resolve, preprintOf, checkOpenAlex, status, crossrefByDOI, crossrefSearch, openAlexSearch };
+    return { resolve, preprintOf, checkOpenAlex, status, crossrefByDOI, crossrefSearch, openAlexSearch, europePMCSearch, depositedList };
   }
 
-  const api = { createLookup, fromCrossref, fromOpenAlex, fromSemanticScholar, fromOpenLibrary, arxivEntries };
+  const api = { createLookup, fromCrossref, fromOpenAlex, fromSemanticScholar, fromOpenLibrary, fromEuropePMC, arxivEntries };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.SFLookup = api;
 })(this);

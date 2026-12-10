@@ -38,8 +38,10 @@
     }
     return s.trim();
   };
+  // The text from its characters first: Zotero's own text of a reference runs the words at each line end together
+  // ("ofpostoperative pain", "10.4049/jimmunol.172.4.2424PMID"), which costs searches their words and DOIs their end.
   const plainRef = (r) => {
-    const text = String(r.text || textOfChars(r.chars) || "")
+    const text = String(textOfChars(r.chars) || r.text || "")
       .replace(/\s+/g, " ")
       .trim();
     return { index: r.index ?? null, text, position: plainPosition(r.position) };
@@ -59,10 +61,12 @@
     if (cached && cached.store === store && cached.pages === pages.length) return cached.value;
     const references = [];
     const citations = [];
+    const links = [];
     for (const key of pages) {
       for (const o of store[key] || []) {
         try {
-          if (o.type === "reference" && o.references && o.references[0]) references.push(plainRef(o.references[0]));
+          if (o.type === "external-link" && o.url && o.position) links.push({ url: String(o.url), position: plainPosition(o.position) });
+          else if (o.type === "reference" && o.references && o.references[0]) references.push(plainRef(o.references[0]));
           else if (o.type === "citation" && o.references && o.references.length)
             citations.push({ word: textOfChars(o.word), position: plainPosition(o.position), refs: [...o.references].map(plainRef) });
         } catch (e) {
@@ -70,9 +74,18 @@
         }
       }
     }
-    for (const r of references) r.key = keyOf(r);
-    for (const c of citations) for (const r of c.refs) r.key = keyOf(r);
-    const value = references.length ? { references, citations } : null;
+    // The links over each reference ("[CrossRef]", "[PubMed]", a DOI set as a link): what they point to helps find it.
+    const linksOver = (r) => links.filter((l) => positionsOverlap(l.position, r.position)).map((l) => l.url);
+    for (const r of references) {
+      r.key = keyOf(r);
+      r.links = linksOver(r);
+    }
+    for (const c of citations)
+      for (const r of c.refs) {
+        r.key = keyOf(r);
+        r.links = linksOver(r);
+      }
+    const value = references.length ? { references, citations, links } : null;
     overlayCache.set(reader, { store, pages: pages.length, value });
     return value;
   }
@@ -105,7 +118,10 @@
     }
     const text = String((annotation && annotation.text) || "");
     if (!M.looksLikeReference(text)) return null;
-    return { from: "text", entries: M.splitSelection(text).slice(0, 5).map((t) => ({ index: null, text: t, key: null })) };
+    const parts = M.splitSelection(text).slice(0, 5);
+    // One reference selected where Zotero found none: the links over the selection are its links.
+    const links = parts.length === 1 && ov?.links ? ov.links.filter((l) => positionsOverlap(l.position, position)).map((l) => l.url) : [];
+    return { from: "text", entries: parts.map((t) => ({ index: null, text: t, key: null, links })) };
   }
 
   /** The paper an open PDF belongs to (the parent of its attachment), or null for a stand-alone PDF. */
@@ -149,7 +165,7 @@
           : [];
         const links = new Map();
         for (const ref of ov.references) {
-          const hit = await library.findEntry(ref.text, { relatedIDs, libraryID: citing?.libraryID });
+          const hit = await library.findEntry(ref.text, { relatedIDs, libraryID: citing?.libraryID, dois: M.idsOfLinks(ref.links).dois });
           if (!hit || (citing && hit.record.id === citing.id)) continue;
           const file = await actions.bestFile(hit.record.id);
           links.set(ref.key, { itemID: hit.record.id, fileID: file ? file.id : null, title: hit.record.title, by: hit.by });

@@ -296,3 +296,47 @@ test("the names a reference may lead with", () => {
   assert.deepEqual(M.leadNames([{ family: "World Health Organization", org: true }]), ["World Health Organization"]);
   assert.deepEqual(M.leadNames([]), [""]);
 });
+
+// ---------- identifiers a reference points to without printing them
+
+test("identifiers from the links over a reference: the first DOI, PubMed IDs, an arXiv number", () => {
+  assert.deepEqual(
+    M.idsOfLinks(["http://dx.doi.org/10.11138/ads/2015.6.1.006", "https://doi.org/10.1/second", "http://www.ncbi.nlm.nih.gov/pubmed/26067652", "https://pubmed.ncbi.nlm.nih.gov/4179068/", "https://arxiv.org/abs/1706.03762v2", "http://www.mdpi.com/journal/materials"]),
+    { dois: ["10.11138/ads/2015.6.1.006"], pmids: ["26067652", "4179068"], arxiv: "1706.03762" },
+  );
+  assert.deepEqual(M.idsOfLinks(["https://doi.org/10.1002%2Fjcp.22400"]).dois, ["10.1002/jcp.22400"]);
+});
+
+test("a DOI the reference points to counts as printed, but only with the record's title in it", () => {
+  const entry = "14. Gambarini, G.; Di Nardo, D. The Influence of a new clinical motion for endodontic instruments on the incidence of postoperative pain. Clin. Ter. 2017, 168, e23–e27.";
+  const rec = { doi: "10.7417/ct.2017.1977", title: "The Influence of a New Clinical Motion for Endodontic Instruments on the Incidence of Postoperative Pain", authors: [{ family: "Gambarini" }], year: 2017 };
+  assert.equal(M.judge(entry, rec, { dois: ["10.7417/ct.2017.1977"] }).by, "doi");
+  const other = { ...rec, title: "Torsional resistance of rotary files" };
+  assert.notEqual(M.judge(entry, other, { dois: ["10.7417/ct.2017.1977"] }).level, "strong");
+});
+
+test("the publisher's deposited list: the entry in the same place, else the one that surely fits", () => {
+  const entry = "3. Parks, S.K.; Chiche, J.; Pouyssegur, J. pH control mechanisms of tumour survival and growth. J. Cell. Physiol. 2011, 226, 299–308.";
+  const list = [
+    { DOI: "10.1/a", unstructured: "Akocak S. Pyridinium derivatives. Bioorg Chem 2020" },
+    { DOI: "10.1/b", author: "Shabana", year: "2019", "article-title": "Targeted nanosystems" },
+    { DOI: "10.1002/jcp.22400", author: "Parks", year: "2011", "journal-title": "J. Cell. Physiol.", volume: "226", "first-page": "299" },
+  ];
+  assert.deepEqual(M.depositedDOIs(entry, list, 3), ["10.1002/jcp.22400"]);
+  // Out of place (a list deposited in another order): found by fit.
+  assert.deepEqual(M.depositedDOIs(entry, [list[2], list[0], list[1]], 3), ["10.1002/jcp.22400"]);
+  // Nothing fits: nothing.
+  assert.deepEqual(M.depositedDOIs("9. Doe J. Something else entirely. Nature 1999.", list, 9), []);
+});
+
+test("a reference cut short is completed from the publisher's list, a whole one never", () => {
+  const list = [{}, { DOI: "10.1038/onc.2014.136", author: "QH Miow", year: "2015", unstructured: "Miow, Q. H. et al. Epithelial-mesenchymal status renders differential responses to cisplatin in ovarian cancer. Oncogene 34, 1899–1907 (2015)." }];
+  const cut = "2. Miow, Q. H. et al. Epithelial-mesenchymal status renders differential responses";
+  assert.match(M.depositedCompletion(cut, list, 2), /cisplatin in ovarian cancer/);
+  // Initials first ("QH Miow"): the surname is still found, so the entry at its number gives its DOI.
+  assert.deepEqual(M.depositedDOIs(cut, list, 2), ["10.1038/onc.2014.136"]);
+  // A whole reference (it prints its year) keeps its own text.
+  assert.equal(M.depositedCompletion(`${cut} to cisplatin in ovarian cancer. Oncogene 34, 1899–1907 (2015).`, list, 2), null);
+  // Another author at that number: not this reference.
+  assert.equal(M.depositedCompletion("2. Doe, J. Something else entirely", list, 2), null);
+});

@@ -23,7 +23,7 @@
     down: "OpenAlex didn't answer. Try again in a minute.",
   };
 
-  const SOURCE = { crossref: "Crossref", openalex: "OpenAlex", semantic_scholar: "Semantic Scholar", open_library: "Open Library" };
+  const SOURCE = { crossref: "Crossref", europe_pmc: "Europe PMC", openalex: "OpenAlex", semantic_scholar: "Semantic Scholar", open_library: "Open Library" };
   /** "2026-12-08" (or a full ISO time) → "Dec 8, 2026". */
   const date = (d) => new Date(String(d).length === 10 ? `${d}T12:00:00Z` : d).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
   const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;

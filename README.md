@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Click a citation in a PDF, get the paper it cites.</strong><br>
 A Zotero 10 plugin: select a reference, or hover a citation, and Source Finder finds the work in Crossref,
-OpenAlex, Semantic Scholar or Open Library, adds it to your library with a free PDF when Unpaywall or arXiv has one,
+Europe PMC, OpenAlex, Semantic Scholar or Open Library, adds it to your library with a free PDF when Unpaywall or arXiv has one,
 and links it, so clicking <code>[12]</code> opens it. No free copy? It takes you to the publisher or your library.</p>
 
 <p align="center">
@@ -33,8 +33,10 @@ Select a reference in a PDF open in Zotero (in the reference list, or the citati
 citation, and Source Finder:
 
 1. checks your library first, without going online: if you have the paper, it opens it;
-2. otherwise, when you click **Find source**, searches Crossref, then OpenAlex, Semantic Scholar and, for a book,
-   Open Library, one after another until one of them has the work for certain, naming each as it goes;
+2. otherwise, when you click **Find source**, reads the DOI the reference prints, the DOI or PubMed link the
+   publisher set over it in the PDF ("[CrossRef]", "[PubMed]"), and the DOI the publisher matched to it in the
+   reference list it deposited with Crossref; then searches Crossref, Europe PMC, OpenAlex, Semantic Scholar and,
+   for a book, Open Library, one after another until one of them has the work for certain, naming each as it goes;
 3. adds it with its PDF when there is a legal free copy: one Unpaywall knows of (through Zotero's own lookup), or a
    preprint on arXiv, which it also looks for when Unpaywall has nothing;
 4. when nothing is free, takes you to the publisher's page (read it there through your library, or buy it), to your
@@ -75,7 +77,10 @@ In this order, each asked only while the ones before it have nothing that fits f
 | Question | Where Source Finder looks | What that is |
 |---|---|---|
 | Do you have it already? | Your Zotero library, on this computer | My Library and your group libraries. Nothing is sent. |
-| Which work is it? | [Crossref](https://www.crossref.org) | The registry where publishers record DOIs for journal articles, books, chapters and conference papers. |
+| Which work is it? | The reference itself, in the PDF | The DOI it prints, and the DOI or PubMed ID in the links the publisher set over it ("[CrossRef]", "[PubMed]"). Nothing is sent. |
+| | The citing paper's reference list, at [Crossref](https://www.crossref.org) | The list its publisher deposited, with the DOI it matched to each reference: one request per paper. Also completes a reference Zotero's reader cut short. |
+| | [Crossref](https://www.crossref.org) | The registry where publishers record DOIs for journal articles, books, chapters and conference papers. |
+| | [Europe PMC](https://europepmc.org) | PubMed and more: life-science papers, with a DOI or without one, and the record behind a PubMed ID. |
 | | [OpenAlex](https://openalex.org) | An open catalogue of scholarly works that also covers preprints, arXiv and works without a Crossref DOI. Also asked for DOIs Crossref doesn't hold. |
 | | [Semantic Scholar](https://www.semanticscholar.org) | A catalogue of papers that is strong on computer science and conference papers. |
 | | [Open Library](https://openlibrary.org) | The Internet Archive's catalogue of books, for a reference that reads like a book. |
@@ -89,6 +94,9 @@ In this order, each asked only while the ones before it have nothing that fits f
 The panel says where it is looking as it goes ("Searching OpenAlex…"), and under the result where it came from:
 "From Crossref · PDF via Unpaywall", "From Crossref · a preprint: it may differ from the published version", or
 "From Crossref · checked Unpaywall, Semantic Scholar and arXiv".
+
+A DOI from a link or from the publisher's list counts only as much as a printed one: the record it names must have
+its title in the reference, or Source Finder asks "Is this it?" instead of adding it.
 
 Never used: AI services, Sci-Hub or any other shadow library, and Google Scholar, except when you click **Search
 Google Scholar**, which opens it in your browser. Google Scholar has no public API and turns away automated
@@ -208,7 +216,8 @@ Nothing until the reader clicks a button. Then:
 
 | When | Host | What is sent |
 |---|---|---|
-| Find source | `api.crossref.org`; then, while nothing fits for certain, `api.openalex.org`, `api.semanticscholar.org`, and `openlibrary.org` for a book | the printed DOI, or the reference text (Crossref) and the title (the others); your email to Crossref and your key to OpenAlex if you set them |
+| Find source | `api.crossref.org`: the citing paper's record, for the reference list its publisher deposited (once per paper); then, while nothing fits for certain, `www.ebi.ac.uk` (Europe PMC), `api.openalex.org`, `api.semanticscholar.org`, and `openlibrary.org` for a book | the citing paper's DOI; the printed or linked DOI or PubMed ID, or the reference text (Crossref) and the title (the others); your email to Crossref and your key to OpenAlex if you set them |
+| Add, for a work with a PubMed ID and no DOI | `eutils.ncbi.nlm.nih.gov`, through Zotero's PubMed translator | the PubMed ID |
 | Looking for a free copy | `services.zotero.org` (Zotero's mirror of Unpaywall); then `api.semanticscholar.org` and `export.arxiv.org` | the DOI; the DOI, title and first author |
 | Add | the hosts Zotero's translators use: `doi.org`, `data.crosscite.org`, `export.arxiv.org`, the publisher, the free copy's host | the DOI, arXiv ID or ISBN |
 | Add, for a paper with a free preprint | `arxiv.org` | the arXiv ID |
@@ -235,8 +244,12 @@ own response headers, and what Source Finder does about it (checked 2026-12-07):
   a bonus: when it is busy, the others still answer.
 - **Open Library**: 1 request a second. **arXiv**: one request every 3 seconds. Source Finder spaces its requests
   to both.
+- **Europe PMC**: no key and no published limit. Source Finder spaces its requests, about 6 a second, and asks it
+  before OpenAlex, so OpenAlex's daily searches go further.
 
-When a service refuses, Source Finder skips it for a while instead of waiting, asks the others, and says so:
+When a service refuses, Source Finder skips it for a while instead of waiting, asks the others, and says so. The
+exception is a Crossref search turned away for its usual 20 seconds: Source Finder waits that out, since skipping
+Crossref often means not finding the reference at all. Otherwise:
 - under the result, "Not searched: OpenAlex was busy" (or "is refusing requests", "OpenAlex's free searches for
   today are used up", "didn't answer"), with **Try again**. A refused search is never shown as "not found", and nothing is
   added.

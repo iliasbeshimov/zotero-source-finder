@@ -315,6 +315,16 @@
             ],
           });
         }
+        if (res.pending) {
+          notice(`Added “${work.title}”; its PDF is still downloading.`);
+          return fill(row, doc, {
+            title: work.title,
+            metaLine: meta(work),
+            status: `Added${linkedText}. Its PDF is still downloading from a slow server; it appears on the item when it comes.`,
+            statusClass: "sf-ok",
+            buttons: getIt(),
+          });
+        }
         notice(`Added “${work.title}”${pdf ? "; no PDF found" : ""}.`);
         fill(row, doc, {
           title: work.title,
@@ -468,12 +478,22 @@
       return b;
     }
 
+    /** What the lookup gets besides the text: the identifiers the reference links to, its number, the citing paper's DOI. */
+    function findOptions(entry, ctx) {
+      const ids = M.idsOfLinks(entry.links);
+      let citingDOI = null;
+      try {
+        citingDOI = ctx?.citing ? String(ctx.citing.getField("DOI") || "").trim() || null : null;
+      } catch {}
+      return { hints: { ...ids, index: entry.index ?? null }, citingDOI };
+    }
+
     async function resolveRow(row, doc, entry, ctx, alerts) {
       const searching = (service) =>
         fill(row, doc, { extra: [h(doc, "div", "sf-excerpt", excerpt(entry.text))], status: `Searching ${service || "the catalogues"}…`, statusClass: "sf-hint" });
       searching(null);
       count("looked_up");
-      const r = await lookup.resolve(entry.text, { onStep: searching });
+      const r = await lookup.resolve(entry.text, { onStep: searching, ...findOptions(entry, ctx) });
       const refused = new Set((r.skipped || []).map((k) => `refused_${root.SFStats.slug(k.service)}_${root.SFStats.slug(k.why)}`));
       for (const name of refused) count(name);
       if (r.status === "found") {
@@ -593,7 +613,7 @@
         : [];
       const list = entries.slice(0, 5);
       const known = [];
-      for (const e of list) known.push(await library.findEntry(e.text, { relatedIDs, libraryID: ctx.citing?.libraryID }).catch(() => null));
+      for (const e of list) known.push(await library.findEntry(e.text, { relatedIDs, libraryID: ctx.citing?.libraryID, dois: M.idsOfLinks(e.links).dois }).catch(() => null));
       const rows = list.map(() => h(doc, "div", "sf-row"));
       panelEl.replaceChildren(...rows);
       const unknown = [];

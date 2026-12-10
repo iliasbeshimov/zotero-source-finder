@@ -41,15 +41,22 @@ const REF = "[5] Smith J, Jones K. A study of widgets in the wild. Journal of Wi
 const crossrefSearch = (url) => url.startsWith("https://api.crossref.org/works?");
 const openAlexSearch = (url) => url.startsWith("https://api.openalex.org/works?");
 const s2 = (url) => url.startsWith("https://api.semanticscholar.org/");
+const europePMC = (url) => url.startsWith("https://www.ebi.ac.uk/europepmc/");
 const nothing = (url) =>
-  crossrefSearch(url) ? { status: 200, json: { message: { items: [] } } } : s2(url) ? { status: 404, json: { error: "Title match not found" } } : { status: 200, json: { results: [], docs: [] } };
+  crossrefSearch(url)
+    ? { status: 200, json: { message: { items: [] } } }
+    : s2(url)
+      ? { status: 404, json: { error: "Title match not found" } }
+      : europePMC(url)
+        ? { status: 200, json: { hitCount: 0, resultList: { result: [] } } }
+        : { status: 200, json: { results: [], docs: [] } };
 const widget = { DOI: "10.1234/widgets", title: ["A study of widgets in the wild"], author: [{ family: "Smith", given: "J" }], issued: { "date-parts": [[2019]] }, type: "journal-article" };
 
 test("a refused service is never 'not found': the result names it", async () => {
   const { lookup } = fakeNet((url) => (crossrefSearch(url) ? { status: 403 } : nothing(url)));
   const r = await lookup.resolve(REF);
   assert.equal(r.status, "not-found");
-  assert.deepEqual(r.checked, ["OpenAlex", "Semantic Scholar"]);
+  assert.deepEqual(r.checked, ["Europe PMC", "OpenAlex", "Semantic Scholar"]);
   assert.deepEqual(r.skipped.map((k) => [k.service, k.why]), [["Crossref", "limited"]]);
 });
 
@@ -57,9 +64,9 @@ test("when every source refuses, nothing was searched", async () => {
   const { lookup, calls } = fakeNet(() => ({ status: 429 }));
   const r = await lookup.resolve(REF);
   assert.equal(r.status, "unchecked");
-  assert.deepEqual(r.services, ["Crossref", "OpenAlex", "Semantic Scholar"]);
-  assert.deepEqual(r.limited, ["Crossref", "OpenAlex", "Semantic Scholar"]);
-  assert.equal(calls.filter((c) => crossrefSearch(c.url)).length, 2, "Crossref: one retry");
+  assert.deepEqual(r.services, ["Crossref", "Europe PMC", "OpenAlex", "Semantic Scholar"]);
+  assert.deepEqual(r.limited, ["Crossref", "Europe PMC", "OpenAlex", "Semantic Scholar"]);
+  assert.equal(calls.filter((c) => crossrefSearch(c.url)).length, 4, "Crossref: one retry, then once more after its while");
   assert.equal(calls.filter((c) => openAlexSearch(c.url)).length, 1, "OpenAlex: no retry, it is skipped instead");
 });
 
@@ -185,4 +192,64 @@ test("a free preprint: Semantic Scholar names it, or arXiv has the same title by
   assert.deepEqual(p.skipped.map((k) => [k.service, k.why]), [["Semantic Scholar", "busy"]]);
   const other = await searched.lookup.preprintOf({ ...work, doi: null, authors: [{ family: "Smith" }] });
   assert.equal(other.arxiv, null, "another first author: not the same paper");
+});
+
+// ---------- identifiers the reference points to, and the publisher's deposited list
+
+test("Crossref turning a search away for a short while is waited out, not skipped", async () => {
+  let n = 0;
+  const { lookup, clock } = fakeNet((url) => {
+    if (crossrefSearch(url)) return ++n <= 2 ? { status: 429 } : { status: 200, json: { message: { items: [widget] } } };
+    return nothing(url);
+  });
+  const t0 = clock();
+  const r = await lookup.resolve(REF);
+  assert.equal(r.status, "found");
+  assert.equal(r.work.doi, "10.1234/widgets");
+  assert.ok(clock() - t0 >= 20_000, "waited for the refusal to pass");
+});
+
+test("a DOI from the publisher's deposited list counts as printed, and says so", async () => {
+  const deposited = { message: { reference: [{ key: "r1", DOI: "10.1/other" }, { key: "r2", DOI: "10.1/x" }, { key: "r3", DOI: "10.1/y" }, { key: "r4", DOI: "10.1/z" }, { key: "r5", DOI: "10.1234/widgets", author: "Smith", year: "2019" }] } };
+  const { lookup, calls } = fakeNet((url) => {
+    if (url.startsWith("https://api.crossref.org/works/10.9999")) return { status: 200, json: deposited };
+    if (url.startsWith("https://api.crossref.org/works/10.1234")) return { status: 200, json: { message: widget } };
+    return nothing(url);
+  });
+  const r = await lookup.resolve(REF, { citingDOI: "10.9999/citing" });
+  assert.equal(r.status, "found");
+  assert.equal(r.via, "publisher's list");
+  assert.equal(calls.filter((c) => crossrefSearch(c.url)).length, 0, "no search needed");
+  await lookup.resolve(REF, { citingDOI: "10.9999/citing" });
+  assert.equal(calls.filter((c) => c.url.includes("/works/10.9999")).length, 1, "the list is asked for once per paper");
+});
+
+test("a deposited DOI whose record is another work is not taken", async () => {
+  const deposited = { message: { reference: [{}, {}, {}, {}, { DOI: "10.1/elsewhere", author: "Smith", year: "2019" }] } };
+  const other = { DOI: "10.1/elsewhere", title: ["Gardening under glass"], author: [{ family: "Smith" }], issued: { "date-parts": [[2019]] }, type: "journal-article" };
+  const { lookup } = fakeNet((url) => {
+    if (url.startsWith("https://api.crossref.org/works/10.9999")) return { status: 200, json: deposited };
+    if (url.startsWith("https://api.crossref.org/works/10.1%2Felsewhere") || url.startsWith("https://api.crossref.org/works/10.1/elsewhere")) return { status: 200, json: { message: other } };
+    return nothing(url);
+  });
+  const r = await lookup.resolve(REF, { citingDOI: "10.9999/citing" });
+  assert.notEqual(r.status, "found");
+});
+
+test("a linked PubMed ID: its record at Europe PMC", async () => {
+  const hit = { pmid: "4179068", title: "A study of widgets in the wild.", authorString: "Smith J, Jones K.", pubYear: "2019", journalTitle: "J Widgets" };
+  const { lookup } = fakeNet((url) => (europePMC(url) && url.includes("EXT_ID%3A4179068") ? { status: 200, json: { resultList: { result: [hit] } } } : nothing(url)));
+  const r = await lookup.resolve(REF, { hints: { pmids: ["4179068"] } });
+  assert.equal(r.status, "found");
+  assert.equal(r.work.pmid, "4179068");
+  assert.equal(r.via, "PubMed ID");
+});
+
+test("Europe PMC records: authors with their initials last, a body kept whole", () => {
+  const { fromEuropePMC } = require("../content/lookup.js");
+  const w = fromEuropePMC({ title: "X.", doi: "10.1/X", pmid: "1", pubYear: "2017", authorString: "Gambarini G, Di Nardo D, Cancer Genome Atlas Research Network." });
+  assert.equal(w.title, "X");
+  assert.equal(w.doi, "10.1/x");
+  assert.deepEqual(w.authors.map((a) => a.family), ["Gambarini", "Di Nardo", "Cancer Genome Atlas Research Network"]);
+  assert.equal(w.authors[2].org, true);
 });
