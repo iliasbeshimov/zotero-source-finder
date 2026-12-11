@@ -10,19 +10,25 @@
       .toLowerCase()
       .replace(/\s+/g, " ")
       .trim();
-  /** The parts of a found work the window shows and its buttons need (the publisher's page, Library Lookup). */
+  /**
+   * The parts of a found work the window shows and its buttons need: the publisher's page, Library Lookup, and adding
+   * it from the window (its identifiers, and its authors for a record that has none).
+   */
+  const AUTHORS = 20;
   const workOf = (w) =>
     w
       ? {
           title: w.title || "",
-          authors: (w.authors || []).slice(0, 3).map((a) => ({ family: a.family || "", given: a.given || "" })),
-          more: (w.authors || []).length > 3,
+          authors: (w.authors || []).slice(0, AUTHORS).map((a) => ({ family: a.family || "", given: a.given || "", ...(a.org ? { org: true } : {}) })),
+          more: (w.authors || []).length > AUTHORS,
           year: w.year || null,
           container: w.container || "",
           type: w.type || "",
           doi: w.doi || null,
           isbn: w.isbn || null,
           arxiv: w.arxiv || null,
+          pmid: w.pmid || null,
+          url: w.url || null,
           source: w.source || "",
         }
       : null;
@@ -63,7 +69,9 @@
 
     /**
      * Note what happened to a reference. `citing`: the paper it is in (a Zotero item, or null). `text`: the reference
-     * as selected. `patch`: { outcome, work, item, file, linked, free, went, reported, scholar, opened } as known.
+     * as selected. `patch`: { outcome, work, item, file, linked, free, went, reported, scholar, opened } as known;
+     * from "Find all references" also `index` (its place in the list), `missing` (Zotero didn't find it in the PDF),
+     * `cands` (the records "Is this it?" offered) and `written` (the work as the reference reads, for "Add as written").
      */
     async function record(citing, text, patch = {}) {
       await ready;
@@ -80,6 +88,7 @@
       for (const [k, v] of Object.entries(patch)) {
         if (v === undefined) continue;
         if (k === "work") e.work = workOf(v);
+        else if (k === "cands") e.cands = (v || []).slice(0, 3).map(workOf);
         else if (k === "item") e.item = itemRef(v);
         else if (k === "opened") e.opened = (e.opened || 0) + 1;
         else e[k] = v;

@@ -49,6 +49,21 @@ citation, and Source Finder:
 References already in your library are matched and marked as soon as the PDF opens: by a printed DOI or arXiv
 number, an item already related to the paper, or the whole title with the first author and year.
 
+### Every reference in a paper at once
+
+**Find all references** (the Source Finder mark in the reader's toolbar, or a right click on the page) looks up every
+reference of the paper the same way, one after another, and lists each in [its window](#its-window) under the paper as
+it is done. That includes references Zotero's reader didn't find in the PDF: Source Finder takes them from the
+reference list the publisher deposited with Crossref. Nothing is added on its own. Under the paper's title:
+
+- **Add all found** adds every work found that isn't in your library yet, with its PDF where a free copy exists,
+  each linked to the paper;
+- **Add … not found, as written** makes an item from the reference itself for what no catalogue has (a report, a
+  manual, a web page, an old article): its title, authors, year and journal as the publisher deposited them, or as
+  the reference prints them. Extra says it was added as written and keeps the reference, so you can tell it from a
+  catalogue record;
+- "Is this it?" rows show the close records, each with **This one**.
+
 No AI, and nothing to sign up for. Matching is deterministic: a printed DOI or arXiv number, or the title plus the
 first author's surname and year, decides (a letter the PDF's text lost in a long word, as in "infltration", is
 forgiven). Anything weaker is shown as "Is this it?" with up to three records, and
@@ -62,8 +77,9 @@ email for Crossref, and a free OpenAlex key.
 - four numbers: papers added to your library, PDFs it found, papers linked to the paper that cites them, and papers
   opened in one click;
 - every reference you looked up, under the paper it's cited in, with what came of it (in your library with its PDF,
-  still to get, or not found) and what to do next: open it, Find PDF, Library Lookup, the publisher's page, Google
-  Scholar, or Report a miss;
+  still to get, or not found) and what to do next: open it, add it, Find PDF, Library Lookup, the publisher's page,
+  Add as written, Google Scholar, or Report a miss; after **Find all references**, the paper's references in their
+  printed order, with Add all found;
 - its settings, the same as in Zotero's settings.
 
 <p align="center"><img src="docs/readme/window.png" width="760" alt="Source Finder's window: since Dec 9, 5 references looked up and 3 found; 2 papers added, 1 PDF found, 2 linked, 1 opened in one click; the references grouped under the paper they are cited in, each with its state (in your library with its PDF, in your library with no PDF yet, no free copy found, not found) and buttons such as Open PDF, Find PDF, Publisher page, Search Google Scholar and Report a miss"></p>
@@ -80,6 +96,7 @@ In this order, each asked only while the ones before it have nothing that fits f
 | Do you have it already? | Your Zotero library, on this computer | My Library and your group libraries. Nothing is sent. |
 | Which work is it? | The reference itself, in the PDF | The DOI it prints, and the DOI or PubMed ID in the links the publisher set over it ("[CrossRef]", "[PubMed]"). Nothing is sent. |
 | | The citing paper's reference list, at [Crossref](https://www.crossref.org) | The list its publisher deposited, with the DOI it matched to each reference: one request per paper. Also completes a reference Zotero's reader cut short. |
+| | The citing paper's reference list, at [Semantic Scholar](https://www.semanticscholar.org) | Only when the publisher deposited none (arXiv preprints, many small publishers): the works Semantic Scholar lists, each paired with a reference by its title, never by its place. One request per paper. |
 | | [Crossref](https://www.crossref.org) | The registry where publishers record DOIs for journal articles, books, chapters and conference papers. |
 | | [Europe PMC](https://europepmc.org) | PubMed and more: life-science papers, with a DOI or without one, and the record behind a PubMed ID. |
 | | [OpenAlex](https://openalex.org) | An open catalogue of scholarly works that also covers preprints, arXiv and works without a Crossref DOI. Also asked for DOIs Crossref doesn't hold. |
@@ -217,7 +234,8 @@ Nothing until the reader clicks a button. Then:
 
 | When | Host | What is sent |
 |---|---|---|
-| Find source | `api.crossref.org`: the citing paper's record, for the reference list its publisher deposited (once per paper); then, while nothing fits for certain, `www.ebi.ac.uk` (Europe PMC), `api.openalex.org`, `api.semanticscholar.org`, and `openlibrary.org` for a book | the citing paper's DOI; the printed or linked DOI or PubMed ID, or the reference text (Crossref) and the title (the others); your email to Crossref and your key to OpenAlex if you set them |
+| Find source | `api.crossref.org`: the citing paper's record, for the reference list its publisher deposited (once per paper; with none, `api.semanticscholar.org` for its list); then, while nothing fits for certain, `www.ebi.ac.uk` (Europe PMC), `api.openalex.org`, `api.semanticscholar.org`, and `openlibrary.org` for a book | the citing paper's DOI; the printed or linked DOI or PubMed ID, or the reference text (Crossref) and the title (the others); your email to Crossref and your key to OpenAlex if you set them |
+| Find all references | the same, for each reference of the paper in turn | the same |
 | Add, for a work with a PubMed ID and no DOI | `eutils.ncbi.nlm.nih.gov`, through Zotero's PubMed translator | the PubMed ID |
 | Looking for a free copy | `services.zotero.org` (Zotero's mirror of Unpaywall); then `api.semanticscholar.org` and `export.arxiv.org` | the DOI; the DOI, title and first author |
 | Add | the hosts Zotero's translators use: `doi.org`, `data.crosscite.org`, `export.arxiv.org`, the publisher, the free copy's host | the DOI, arXiv ID or ISBN |
@@ -274,6 +292,7 @@ the paper is then added without a PDF, and the panel offers the publisher's page
   don't open them: Zotero pairs a citation with its reference, and here it has none. Select one reference at a
   time there; a selection holding several is looked up but not marked. One such paper, an author's manuscript made
   in Word, had two labels in a flow diagram taken for its references and its real list missed.
+  **Find all references** still lists such a paper's references when its publisher deposited them with Crossref.
 - **Works without a DOI** are added from their Crossref or OpenAlex record. OpenAlex records made from bad OCR can
   carry misspelled names ("Jfirgen Schmidhuber"); one-word names and institutions are dropped, but a misspelling
   is kept.

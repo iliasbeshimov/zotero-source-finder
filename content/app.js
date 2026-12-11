@@ -107,6 +107,52 @@
     };
     Zotero.Reader.registerEventListener("renderTextSelectionPopup", onSelection, id);
 
+    // Find all references: every reference of the paper in the reader, listed in Source Finder's window (paper.js).
+    const paper = root.SFPaper.createPaper({ lookup, library, actions, history, linker, log, stats });
+    const findAllIn = (reader) => {
+      const citing = root.SFReader.citingOf(reader);
+      openWindow("found", citing ? `${citing.libraryID}/${citing.key}` : null);
+      if (!citing) return null;
+      return paper.findAll(reader).catch((e) => log(`find all failed: ${e?.stack || e}`));
+    };
+    // In the reader's toolbar: the Source Finder mark, for a PDF in the library.
+    const onToolbar = (event) => {
+      try {
+        const { reader, doc, append } = event;
+        if (reader.type !== "pdf" || !root.SFReader.citingOf(reader)) return;
+        const b = doc.createElement("button");
+        b.className = "toolbar-button source-finder-all";
+        b.title = "Find all references (Source Finder)";
+        b.setAttribute("aria-label", "Find all references with Source Finder");
+        const NS = "http://www.w3.org/2000/svg";
+        const svg = doc.createElementNS(NS, "svg");
+        svg.setAttribute("viewBox", "0 0 20 20");
+        svg.setAttribute("width", "20");
+        svg.setAttribute("height", "20");
+        for (const [tag, attrs] of [
+          ["path", { d: "M7 3H4v14h3M13 3h3v14h-3", fill: "none", stroke: "currentColor", "stroke-width": "1.6" }],
+          ["rect", { x: "8", y: "5", width: "4", height: "10", rx: "0.6", fill: "#2f6fdf" }],
+        ]) {
+          const el = doc.createElementNS(NS, tag);
+          for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+          svg.append(el);
+        }
+        b.append(svg);
+        b.addEventListener("click", () => findAllIn(reader));
+        append(b);
+      } catch (e) {
+        log(`toolbar button failed: ${e?.stack || e}`);
+      }
+    };
+    Zotero.Reader.registerEventListener("renderToolbar", onToolbar, id);
+    // And in the menu of a right click on the page.
+    const onViewMenu = (event) => {
+      const { reader, append } = event;
+      if (reader.type !== "pdf" || !root.SFReader.citingOf(reader)) return;
+      append({ label: "Find All References with Source Finder", onCommand: () => findAllIn(reader) });
+    };
+    Zotero.Reader.registerEventListener("createViewContextMenu", onViewMenu, id);
+
     const notifierID = Zotero.Notifier.registerObserver(
       {
         notify: async (event, type, ids) => {
@@ -151,14 +197,14 @@
 
     // Source Finder's window: what it found, and its settings. One at a time.
     const WINDOW = "source-finder:hub";
-    const openWindow = (tab) => {
+    const openWindow = (tab, paperKey = null) => {
       const open = Services.wm.getMostRecentWindow(WINDOW);
       if (open) {
         open.focus();
-        if (tab) open.sourceFinderShow?.(tab);
+        if (tab) open.sourceFinderShow?.(tab, paperKey);
         return open;
       }
-      const args = { tab: tab || "found" };
+      const args = { tab: tab || "found", paper: paperKey };
       args.wrappedJSObject = args;
       return Zotero.getMainWindow().openDialog(
         "chrome://source-finder/content/hub.xhtml",
@@ -192,7 +238,7 @@
     for (const win of Zotero.getMainWindows()) addToWindow(win);
 
     const strip = (text) => root.SFMatch.stripLabel(text);
-    Zotero.SourceFinder = { version, rootURI, lookup, library, actions, linker, openSettings, prefs, stats, history, spots, about, shareLink, reportLink, openWindow, strip, reader: root.SFReader, match: root.SFMatch };
+    Zotero.SourceFinder = { version, rootURI, lookup, library, actions, linker, openSettings, prefs, stats, history, spots, about, shareLink, reportLink, openWindow, strip, paper, findAllIn, reader: root.SFReader, match: root.SFMatch };
     log(`started ${version}`);
 
     return {
@@ -205,6 +251,8 @@
         clearInterval(timer);
         Zotero.Notifier.unregisterObserver(notifierID);
         Zotero.Reader.unregisterEventListener("renderTextSelectionPopup", onSelection);
+        Zotero.Reader.unregisterEventListener("renderToolbar", onToolbar);
+        Zotero.Reader.unregisterEventListener("createViewContextMenu", onViewMenu);
         linker.removeAll();
         delete Zotero.SourceFinder;
       },

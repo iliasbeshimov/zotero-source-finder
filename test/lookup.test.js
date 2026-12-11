@@ -263,3 +263,30 @@ test("Europe PMC records: authors with their initials last, a body kept whole", 
   assert.deepEqual(w.authors.map((a) => a.family), ["Gambarini", "Di Nardo", "Cancer Genome Atlas Research Network"]);
   assert.equal(w.authors[2].org, true);
 });
+
+test("no list deposited with Crossref: Semantic Scholar's list of the paper, paired by fit alone", async () => {
+  const { fromS2Reference } = require("../content/lookup.js");
+  const entry = fromS2Reference({ title: "A study of widgets in the wild", year: 2019, authors: [{ name: "Jane Smith" }, { name: "K Jones" }], externalIds: { DOI: "10.1234/WIDGETS" } });
+  assert.equal(entry.DOI, "10.1234/widgets");
+  assert.equal(entry.author, "Smith");
+  assert.equal(entry["article-title"], "A study of widgets in the wild");
+  const s2List = (url) => url.startsWith("https://api.semanticscholar.org/graph/v1/paper/DOI:10.9999%2Fbare/references");
+  const { lookup, calls } = fakeNet((url) => {
+    if (url.startsWith("https://api.crossref.org/works/10.9999")) return { status: 200, json: { message: { DOI: "10.9999/bare" } } };
+    if (s2List(url))
+      return {
+        status: 200,
+        json: { data: [{ citedPaper: { title: "Gadgets and their keepers", year: 2020, authors: [{ name: "B Roe" }], externalIds: { DOI: "10.1/gadgets" } } }, { citedPaper: { title: "A study of widgets in the wild", year: 2019, authors: [{ name: "Jane Smith" }], externalIds: { DOI: "10.1234/widgets" } } }] },
+      };
+    if (url.startsWith("https://api.crossref.org/works/10.1234%2Fwidgets") || url.startsWith("https://api.crossref.org/works/10.1234/widgets")) return { status: 200, json: { message: widget } };
+    return nothing(url);
+  });
+  // Number 1 in the paper, second in Semantic Scholar's list: its place there says nothing, its fit does.
+  const r = await lookup.resolve("1. Smith J, Jones K. A study of widgets in the wild. Journal of Widgets. 2019;12(3):45-67.", { citingDOI: "10.9999/bare", hints: { index: 1 } });
+  assert.equal(r.status, "found");
+  assert.equal(r.work.doi, "10.1234/widgets");
+  assert.equal(r.via, "Semantic Scholar's list");
+  // Asked once per paper.
+  await lookup.resolve("2. Roe B. Gadgets and their keepers. 2020.", { citingDOI: "10.9999/bare", hints: { index: 2 } });
+  assert.equal(calls.filter((c) => s2List(c.url)).length, 1);
+});

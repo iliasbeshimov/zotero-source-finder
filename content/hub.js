@@ -1,4 +1,4 @@
-/* global Zotero, document, window, SFTexts */
+/* global Zotero, document, window, SFTexts, setTimeout */
 // Source Finder's window (hub.xhtml, Tools → Source Finder…). "What it found": four numbers from the counts
 // (stats.js), then every reference looked up (history.js), grouped by the paper it is in, each with what came of it
 // and what to do next. "Settings": the same settings as Zotero Settings → Source Finder. The words it shares with
@@ -44,6 +44,10 @@
   async function stateOf(e) {
     if (e.item) {
       const item = Zotero.Items.getByLibraryAndKey(e.item.lib, e.item.key);
+      if (item && !item.deleted && e.asWritten) {
+        const file = item.isRegularItem() ? await item.getBestAttachment() : null;
+        return { group: "library", label: "In your library · added as written", cls: "ok", item, file };
+      }
       if (item && !item.deleted) {
         const file = item.isRegularItem() ? await item.getBestAttachment() : null;
         if (file) return { group: "library", label: `In your library, with its ${file.attachmentContentType === "application/pdf" ? "PDF" : "file"}`, cls: "ok", item, file };
@@ -123,11 +127,48 @@
       );
       if (library) out.push(btn("Library Lookup", () => go(e, library, "open_library", "library")));
     } else if (e.outcome === "found" && work) {
+      // Added from here as the panel adds it: with its PDF when a free copy exists, else asking for one through the
+      // reader's own connection.
+      out.push(
+        btn(
+          e.free ? "Add with PDF" : "Add to library",
+          async (b) => {
+            b.disabled = true;
+            b.textContent = "Adding…";
+            const target = e.free === "arXiv" && e.arxiv && !s.match.arxivOf(work) ? { ...work, arxiv: e.arxiv } : work;
+            count(e.free ? "add_with_pdf" : "add_without_pdf");
+            try {
+              const res = await s.actions.add(target, citingOf(e), { pdf: true });
+              count("added");
+              await s.history.record(citingOf(e), e.text, { item: res.item, linked: !!res.linked, file: !!res.file });
+            } catch (err) {
+              Zotero.logError(err);
+              b.disabled = false;
+              b.textContent = "Couldn't add it: try again";
+              return;
+            }
+            redraw();
+          },
+          e.free ? "primary" : "",
+        ),
+      );
       const publisher = s.actions.publisherURL(work);
-      if (publisher) out.push(btn("Publisher page", () => go(e, publisher, "open_publisher", "publisher"), library ? "" : "primary"));
-      if (library) out.push(btn("Library Lookup", () => go(e, library, "open_library", "library"), "primary"));
+      if (publisher) out.push(btn("Publisher page", () => go(e, publisher, "open_publisher", "publisher")));
+      if (library) out.push(btn("Library Lookup", () => go(e, library, "open_library", "library"), e.free ? "" : "primary"));
       else if (!work.doi && work.isbn) out.push(btn("Find in a library", () => go(e, s.actions.catalogueURL(work), "open_worldcat", "worldcat")));
     } else {
+      if (e.written && e.outcome !== "unchecked") {
+        out.push(
+          btn("Add as written", async (b) => {
+            b.disabled = true;
+            b.textContent = "Adding…";
+            const res = await s.actions.addAsWritten(e.written, citingOf(e));
+            count("added_as_written");
+            await s.history.record(citingOf(e), e.text, { item: res.item, linked: !!res.linked, asWritten: true });
+            redraw();
+          }),
+        );
+      }
       out.push(
         btn("Search Google Scholar", () => {
           count("scholar");
@@ -144,6 +185,67 @@
     }
     if (st.item) out.push(btn("Show in library", () => show(st.item)));
     return out;
+  }
+
+  /** The records "Is this it?" offered for a reference, each with a button to add it. None is added on its own. */
+  function candidatesFor(e, st, redraw) {
+    if (st.item || e.outcome !== "choose" || !e.cands?.length) return null;
+    const s = sf();
+    const box = h("div", "cands");
+    box.append(h("div", "ask", "Is this it?"));
+    for (const c of e.cands) {
+      const row = h("div", "cand");
+      const text = h("div", "what");
+      text.append(h("div", "t", c.title), h("div", "m", [metaOf(c), c.source].filter(Boolean).join(" · ")));
+      row.append(
+        text,
+        btn("This one", async (b) => {
+          b.disabled = true;
+          b.textContent = "Adding…";
+          s.stats.bump("picked");
+          try {
+            const res = await s.actions.add(c, citingOf(e), { pdf: true });
+            s.stats.bump("added");
+            await s.history.record(citingOf(e), e.text, { outcome: "found", work: c, item: res.item, linked: !!res.linked, file: !!res.file });
+          } catch (err) {
+            Zotero.logError(err);
+            b.disabled = false;
+            b.textContent = "Couldn't add it: try again";
+            return;
+          }
+          redraw();
+        }),
+      );
+      box.append(row);
+    }
+    return box;
+  }
+
+  /**
+   * Under a paper's title: "Find all references" at work (how far, Stop), or what can be added in one go: every work
+   * found that isn't in the library yet, and the references no catalogue had, as written.
+   */
+  function paperBar(live) {
+    const s = sf();
+    if (!s?.paper) return null;
+    const run = s.paper.runOf(live);
+    const bar = h("div", "bulk");
+    const stop = () => btn(run.stopping ? "Stopping…" : "Stop", () => s.paper.stop(live));
+    if (run?.running) {
+      bar.append(h("span", "progress", run.total ? `Finding all ${run.total} references: ${run.done} done…` : "Reading the paper's references…"), stop());
+      return bar;
+    }
+    if (run?.adding) {
+      bar.append(h("span", "progress", `Adding: ${run.added} of ${run.addTotal} done…`), stop());
+      return bar;
+    }
+    const p = s.paper.pending(live);
+    const written = p.written.filter((e) => e.outcome === "not_found");
+    if (!p.found.length && !written.length) return null;
+    if (p.found.length) bar.append(btn(p.found.length === 1 ? "Add the one found" : `Add all ${p.found.length} found`, () => s.paper.addAll(live), "primary"));
+    if (written.length) bar.append(btn(`Add ${written.length === 1 ? "the one" : written.length} not found, as written`, () => s.paper.addAsWritten(live)));
+    bar.append(h("span", "hint", "With their PDFs where a free copy exists, each linked to this paper."));
+    return bar;
   }
 
   function citingOf(e) {
@@ -262,6 +364,11 @@
       head.append(h("span", "count", T.plural(xs.length, "reference")));
       if (live) head.append(btn("Open paper", () => openPaper(paper), "link"));
       box.append(head);
+      if (paper) box.dataset.paper = `${paper.lib}/${paper.key}`;
+      const bar = live ? paperBar(live) : null;
+      if (bar) box.append(bar);
+      // A paper's references in their printed order once "Find all references" has numbered them; the others after.
+      xs.sort((a, b) => (a.e.index ?? Number.POSITIVE_INFINITY) - (b.e.index ?? Number.POSITIVE_INFINITY));
       for (const { e, st } of xs) {
         const row = h("div", "ref");
         row.dataset.state = st.group;
@@ -278,11 +385,14 @@
           work?.source && e.work ? `from ${work.source}` : null,
           e.linked || st.item?.relatedItems?.includes(paper?.key) ? "linked to this paper" : null,
           e.reported && st.group === "missed" ? "you reported it" : null,
+          e.missing ? "Zotero didn't find it in the PDF: from the publisher's reference list" : null,
         ]
           .filter(Boolean)
           .join(" · ");
         if (src) state.append(h("span", "src", src));
         row.append(state);
+        const cands = candidatesFor(e, st, draw);
+        if (cands) row.append(cands);
         const acts = h("div", "acts");
         acts.append(...actionsFor(e, st, draw));
         row.append(acts);
@@ -291,6 +401,10 @@
       nodes.push(box);
     }
     list.replaceChildren(...nodes);
+    if (focus) {
+      list.querySelector(`[data-paper="${focus}"]`)?.scrollIntoView({ block: "start" });
+      focus = null;
+    }
   }
 
   // ---------- settings
@@ -350,7 +464,15 @@
 
   // ---------- tabs and start
 
-  function showTab(tab) {
+  /** A paper to scroll to once the list is drawn ("<libraryID>/<key>"), as Find all references opens the window. */
+  let focus = null;
+  function showTab(tab, paper) {
+    if (paper) {
+      focus = paper;
+      filter = "all";
+      query = "";
+      $("q").value = "";
+    }
     const on = tab === "settings" ? "settings" : "found";
     $("found").hidden = on !== "found";
     $("settings").hidden = on !== "settings";
@@ -376,13 +498,24 @@
       await sf()?.history.clear();
     });
     wireSettings();
-    const off = s?.history.onChange(() => {
-      if (!$("found").hidden) draw();
+    // Redrawn as references come in, at most a few times a second.
+    let soon = null;
+    const redraw = () => {
+      if ($("found").hidden || soon) return;
+      soon = setTimeout(() => {
+        soon = null;
+        draw();
+      }, 250);
+    };
+    const off = s?.history.onChange(redraw);
+    const offPaper = s?.paper?.onChange(redraw);
+    window.addEventListener("unload", () => {
+      off?.();
+      offPaper?.();
     });
-    window.addEventListener("unload", () => off?.());
     window.addEventListener("focus", () => ($("found").hidden ? settings() : draw()));
     const args = window.arguments?.[0]?.wrappedJSObject;
     window.sourceFinderShow = showTab;
-    showTab(args?.tab);
+    showTab(args?.tab, args?.paper);
   });
 })();

@@ -197,6 +197,53 @@
       return item;
     }
 
+    const WRITTEN_TYPES = { "journal-article": "journalArticle", book: "book", document: "document" };
+
+    /**
+     * "Add as written": an item made from the reference as it reads (match.js writtenWork) when no catalogue has the
+     * work: a report, a manual, a web page, an old article. Extra says so and keeps the reference, so it can be told
+     * from a catalogue record and checked. Linked to the paper that cites it.
+     */
+    async function addAsWritten(work, citing) {
+      const { libraryID, collections } = target(citing);
+      library.invalidate();
+      const have = (await library.findWork(work, libraryID)).find((r) => r.libraryID === libraryID);
+      let item = have ? Zotero.Items.get(have.id) : null;
+      const created = !item;
+      if (!item) {
+        item = new Zotero.Item(WRITTEN_TYPES[work.type] || "document");
+        item.libraryID = libraryID;
+        const set = (name, value) => {
+          if (!value) return;
+          try {
+            item.setField(name, String(value));
+          } catch {}
+        };
+        set("title", work.title);
+        set("date", work.year);
+        set("publicationTitle", work.container);
+        set("volume", work.volume);
+        set("pages", work.pages);
+        set("ISBN", work.isbn);
+        set("url", work.url);
+        set("extra", `Added by Source Finder as the reference reads: no catalogue had it.\n${work.text || ""}`.trim());
+        item.setCreators(
+          (work.authors || [])
+            .filter((a) => a.family)
+            .slice(0, 30)
+            .map((a) => (a.org ? { name: a.family, creatorType: "author" } : { lastName: a.family, firstName: a.given || "", creatorType: "author" })),
+        );
+        if (collections.length) item.setCollections(collections);
+        await item.saveTx();
+      }
+      const linked = await link(citing, item.id).catch((e) => {
+        log(`linking failed: ${e}`);
+        return false;
+      });
+      library.invalidate();
+      return { item, created, linked };
+    }
+
     // How long adding waits for the PDF. A slow or failing server (a repository timing out again and again) would
     // otherwise hold the row for many minutes. The download goes on, and the PDF lands on the item when it comes.
     const PDF_WAIT = 90 * 1000;
@@ -333,7 +380,7 @@
       }
     }
 
-    return { freeCopy, bestFile, open, link, add, findPDF, openInBrowser, onItemsAdded, browserURL, publisherURL, libraryURL, catalogueURL, openLibraryURL };
+    return { freeCopy, bestFile, open, link, add, addAsWritten, findPDF, openInBrowser, onItemsAdded, browserURL, publisherURL, libraryURL, catalogueURL, openLibraryURL };
   }
 
   root.SFActions = { createActions };

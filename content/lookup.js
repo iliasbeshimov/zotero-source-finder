@@ -101,6 +101,25 @@
     };
   }
 
+  /**
+   * An entry of a paper's reference list at Semantic Scholar, in the shape of an entry Crossref holds in a deposited
+   * list ({ DOI, author, year, article-title, unstructured }), so the same pairing reads both.
+   */
+  function fromS2Reference(p) {
+    if (!p || !p.title) return null;
+    const ids = p.externalIds || {};
+    const names = (p.authors || []).map((a) => String(a.name || "").trim()).filter(Boolean);
+    const first = names[0] ? names[0].split(/\s+/).pop() : "";
+    const who = names.length > 3 ? `${names.slice(0, 3).join(", ")} et al.` : names.join(", ");
+    return {
+      ...(ids.DOI ? { DOI: String(ids.DOI).toLowerCase() } : {}),
+      ...(first ? { author: first } : {}),
+      ...(p.year ? { year: String(p.year) } : {}),
+      "article-title": p.title,
+      unstructured: `${who}${who ? " " : ""}${p.year ? `(${p.year}). ` : ""}${p.title}.`,
+    };
+  }
+
   /** A Europe PMC result ("lite") as a candidate record. Its authors come as one string: "Gambarini G, Di Nardo D". */
   function fromEuropePMC(r) {
     if (!r || !r.title) return null;
@@ -400,6 +419,39 @@
       return deposited.get(key);
     }
 
+    /**
+     * The paper's reference list from Semantic Scholar, for a paper whose publisher deposited none with Crossref (an
+     * arXiv preprint, a small publisher), in the deposited list's shape. Not in the printed order: an entry is paired
+     * with a reference only by fitting it. Asked once per paper; empty when Semantic Scholar has no list or refuses.
+     */
+    const s2Lists = new Map();
+    function s2References(doi) {
+      const key = String(doi || "").toLowerCase().trim();
+      if (!/^10\.\d{4,9}\/\S+$/.test(key)) return Promise.resolve([]);
+      if (!s2Lists.has(key)) {
+        const url = `${S2}/paper/DOI:${encodeURIComponent(key)}/references?fields=title,year,authors,externalIds&limit=1000`;
+        const p = bestEffort("Semantic Scholar", s2Queue, url, new Map(), new Set()).then((r) => {
+          if (!r || r.status !== 200) {
+            s2Lists.delete(key);
+            return [];
+          }
+          return ((r.json && r.json.data) || []).map((x) => fromS2Reference(x && x.citedPaper)).filter(Boolean);
+        });
+        s2Lists.set(key, p);
+      }
+      return s2Lists.get(key);
+    }
+
+    /**
+     * The reference list behind a paper: the one its publisher deposited with Crossref, in its printed order, else
+     * Semantic Scholar's, in no particular order. { list, ordered }.
+     */
+    async function referenceList(doi) {
+      const deposited = await depositedList(doi).catch(() => []);
+      if (deposited.length) return { list: deposited, ordered: true };
+      return { list: await s2References(doi).catch(() => []), ordered: false };
+    }
+
     async function europePMC(query, size, notes, checked) {
       const url = `${EUROPE_PMC}?format=json&resultType=lite&pageSize=${size}&query=${encodeURIComponent(query)}`;
       const r = await bestEffort("Europe PMC", europePMCQueue, url, notes, checked);
@@ -484,17 +536,20 @@
       // the reference.
       const linked = (hints.dois || []).map((d) => String(d).toLowerCase());
       let listed = [];
+      let listFrom = "publisher's list";
       const printed = M.doiReadings(text).slice(0, 3);
       if (citingDOI) {
         try {
           // Its printed number, from the reader or else from its label ("12.", "[12]").
           const label = /^\s*\[?(\d{1,4})[\].)]?\s/.exec(String(entry));
           const index = Number.isInteger(hints.index) ? hints.index : label ? Number(label[1]) : null;
-          const list = await depositedList(citingDOI);
-          // A reference cut short: searched and judged with the publisher's own text of it.
-          const rest = M.depositedCompletion(entry, list, index);
+          const { list, ordered } = await referenceList(citingDOI);
+          if (!ordered) listFrom = "Semantic Scholar's list";
+          // A reference cut short: searched and judged with the publisher's own text of it. A list in no order
+          // (Semantic Scholar's) is paired by fit alone, never by number.
+          const rest = ordered ? M.depositedCompletion(entry, list, index) : null;
           if (rest) text = `${text} ${rest}`.slice(0, 1200);
-          listed = M.depositedDOIs(rest ? `${entry} ${rest}` : entry, list, index);
+          listed = M.depositedDOIs(rest ? `${entry} ${rest}` : entry, list, ordered ? index : null);
         } catch {}
       }
       const ids = {
@@ -566,7 +621,7 @@
           : linked.includes(doi)
             ? "PDF link"
             : listed.includes(doi)
-              ? "publisher's list"
+              ? listFrom
               : top.work.pmid && ids.pmids.includes(String(top.work.pmid))
                 ? "PubMed ID"
                 : "search";
@@ -647,10 +702,10 @@
       };
     }
 
-    return { resolve, preprintOf, checkOpenAlex, status, crossrefByDOI, crossrefSearch, openAlexSearch, europePMCSearch, depositedList };
+    return { resolve, preprintOf, checkOpenAlex, status, crossrefByDOI, crossrefSearch, openAlexSearch, europePMCSearch, depositedList, s2References, referenceList };
   }
 
-  const api = { createLookup, fromCrossref, fromOpenAlex, fromSemanticScholar, fromOpenLibrary, fromEuropePMC, arxivEntries };
+  const api = { createLookup, fromCrossref, fromOpenAlex, fromSemanticScholar, fromS2Reference, fromOpenLibrary, fromEuropePMC, arxivEntries };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.SFLookup = api;
 })(this);

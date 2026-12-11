@@ -351,4 +351,89 @@ test("a reference cut short is completed from the publisher's list, a whole one 
   assert.equal(M.depositedCompletion(`${cut} to cisplatin in ovarian cancer. Oncogene 34, 1899–1907 (2015).`, list, 2), null);
   // Another author at that number: not this reference.
   assert.equal(M.depositedCompletion("2. Doe, J. Something else entirely", list, 2), null);
+  // A list deposited as text only: the first name and the year come from the text.
+  const koh = [{ DOI: "10.1097/rlu.0000000000002320", unstructured: "Koh Y, Lee JM, Woo GU, et al. FDG PET for evaluation of bone marrow status in T-cell lymphoma. Clin Nucl Med 2019; 44: 4-10" }];
+  assert.equal(M.depositedEntry(koh[0]).year, 2019);
+  assert.match(M.depositedCompletion("1. Koh Y, Lee JM, Woo GU, et al. FDG PET for evalu-", koh, 1), /T-cell lymphoma/);
+});
+
+test("the references Zotero didn't find in the PDF: the deposited entries no found reference takes", () => {
+  const dep = [
+    { DOI: "10.1/a", author: "Supuran", year: "2017", "article-title": "Carbonic anhydrase inhibition and the management of hypoxic tumours" },
+    { DOI: "10.1/b", author: "Hanahan", year: "2011", "article-title": "Hallmarks of cancer: the next generation" },
+    { DOI: "10.1/c", author: "Supuran", year: "2008", "article-title": "Carbonic anhydrases: novel therapeutic applications for inhibitors and activators" },
+    { DOI: "10.1/d", author: "Supuran", year: "2016", "article-title": "How many carbonic anhydrase inhibitors are there" },
+    { DOI: "10.1/e", author: "Neri", year: "2011", "article-title": "Interfering with pH regulation in tumours as a therapeutic strategy" },
+    { unstructured: "Koh Y, Lee JM. FDG PET for evaluation of bone marrow status in T-cell lymphoma. Clin Nucl Med 2019; 44: 4-10" },
+  ];
+  // Numbered, numbers in line with the list: Zotero found 3 to 6 (the last cut short), not 1 and 2.
+  const found = [
+    { index: 3, text: "3. Supuran CT. Carbonic anhydrases: novel therapeutic applications for inhibitors and activators. Nat Rev Drug Discov. 2008;7:168." },
+    { index: 4, text: "4. Supuran CT. How many carbonic anhydrase inhibitors are there? Expert Opin Ther Pat. 2016;26:1." },
+    { index: 5, text: "5. Neri D, Supuran CT. Interfering with pH regulation in tumours as a therapeutic strategy. Nat Rev Drug Discov. 2011;10:767." },
+    { index: 6, text: "6. Koh Y, Lee JM. FDG PET for evalu-" },
+  ];
+  assert.deepEqual(M.depositedExtras(found, dep).map((x) => [x.index, x.doi]), [[1, "10.1/a"], [2, "10.1/b"]]);
+  // Unnumbered (author–year): each found reference takes the entry it fits best, so a Supuran paper found does not
+  // hide another Supuran paper that wasn't.
+  const unnumbered = found.slice(0, 3).map((r) => ({ index: null, text: r.text.replace(/^\d+\. /, "") }));
+  assert.deepEqual(M.depositedExtras(unnumbered, dep).map((x) => x.index), [1, 2, 6]);
+  // Nothing found in the PDF: the whole list.
+  assert.equal(M.depositedExtras([], dep).length, 6);
+});
+
+test("names before a title: Vancouver, APA, initials first, a body; dates are not names", () => {
+  const fam = (s) => M.namesIn(s).map((a) => `${a.family}${a.given ? `/${a.given}` : ""}${a.org ? " (body)" : ""}`);
+  assert.deepEqual(fam("Pakos EE, Fotopoulos AD, Ioannidis JP."), ["Pakos/EE", "Fotopoulos/AD", "Ioannidis/JP"]);
+  assert.deepEqual(fam("Supuran, C.T., Neri, D. (2017)."), ["Supuran/C.T.", "Neri/D"]);
+  assert.deepEqual(fam("Valenti-Obino, F.; Di Nardo, D.;"), ["Valenti-Obino/F.", "Di Nardo/D"]);
+  assert.deepEqual(fam("World Health Organization."), ["World Health Organization (body)"]);
+  assert.deepEqual(fam("ClinicalTrials.gov (2021, December 14)."), ["ClinicalTrials.gov"]);
+});
+
+test("a work as the reference reads, for Add as written: the deposited fields first, else the text, never the authors in the title", () => {
+  // The publisher's fields.
+  const dep = { author: "Huong D.T.L.", year: "2002", "article-title": "Monoamine oxidase inhibitors from Aquilaria agallocha", "journal-title": "Nat. Prod. Sci.", volume: "8", "first-page": "111" };
+  const w = M.writtenWork("11. Huong DTL, Dat NT. Monoamine oxidase inhibitors from Aquilaria agallocha. Nat Prod Sci. 2002;8:111.", dep);
+  assert.equal(w.title, "Monoamine oxidase inhibitors from Aquilaria agallocha");
+  assert.equal(w.type, "journal-article");
+  assert.equal(w.container, "Nat. Prod. Sci.");
+  assert.equal(w.year, 2002);
+  assert.deepEqual(w.authors.map((a) => a.family), ["Huong", "Dat"]);
+  // The printed text: the journal after the title, before the volume and pages.
+  const p = M.writtenWork("13. Pakos EE, Fotopoulos AD, Ioannidis JP. 18F-FDG PET for evaluation of bone marrow infltration in staging of lymphoma: a meta-analysis. J Nucl Med. 2005;46:958-63.", null);
+  assert.equal(p.title, "18F-FDG PET for evaluation of bone marrow infltration in staging of lymphoma: a meta-analysis");
+  assert.equal(p.container, "J Nucl Med");
+  assert.equal(p.type, "journal-article");
+  assert.deepEqual(p.authors.map((a) => a.family), ["Pakos", "Fotopoulos", "Ioannidis"]);
+  // A web page: where and when it was looked at are not the title, nor an author.
+  const ema = M.writtenWork("EMA (2021, November 11). Luxturna: EPAR—Product Information 2019, Available online: https://www.ema.europa.eu/en/documents/luxturna_en.pdf.", null);
+  assert.equal(ema.title, "Luxturna: EPAR—Product Information 2019");
+  assert.equal(ema.url, "https://www.ema.europa.eu/en/documents/luxturna_en.pdf");
+  assert.deepEqual(ema.authors.map((a) => a.family), ["EMA"]);
+  // A body first, then the title.
+  const nso = M.writtenWork("62. National Statistical Office of Malawi. Malawi in Figures. 2016 [cited 2020 Jul 20]. Available from: http://www.nsomalawi.mw/figures.pdf", null);
+  assert.equal(nso.title, "Malawi in Figures");
+  assert.equal(nso.authors[0].family, "National Statistical Office of Malawi");
+  assert.equal(nso.authors[0].org, true);
+  // Names run into the title with no full stop: the title starts after the year.
+  const hfias = M.writtenWork("Coates J, Swindale A, Bilinsky P, 2007 Household Food Insecurity Access Scale (HFIAS) for measurement of household food access: Indicator guide", null);
+  assert.match(hfias.title, /^Household Food Insecurity Access Scale/);
+  assert.deepEqual(hfias.authors.map((a) => a.family), ["Coates", "Swindale", "Bilinsky"]);
+  // A publisher and a year after a book's title make no journal.
+  const book = M.writtenWork("61. Wickham H. ggplot2: Elegant graphics for data analysis. Springer-Verlag New York; 2016.", null);
+  assert.equal(book.type, "document");
+  assert.equal(book.container, "");
+  // No title to tell: nothing.
+  assert.equal(M.writtenWork("Schrödinger Release 2020-1: Maestro, Schrödinger, LLC, New York, NY, 2020.", null), null);
+});
+
+test("a printed reference's deposited entry: at its number when it fits, else the one that surely fits", () => {
+  const dep = [
+    { DOI: "10.1/a", author: "Smith", year: "2019", "article-title": "A study of widgets in the wild" },
+    { DOI: "10.1/b", author: "Roe", year: "2020", "article-title": "Gadgets and their keepers" },
+  ];
+  assert.equal(M.depositedFor("2. Roe B. Gadgets and their keepers. 2020.", dep, 2), dep[1]);
+  assert.equal(M.depositedFor("Roe B. Gadgets and their keepers. 2020.", dep, null), dep[1]);
+  assert.equal(M.depositedFor("Doe C. Something else. 2001.", dep, null), null);
 });

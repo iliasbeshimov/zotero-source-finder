@@ -55,11 +55,14 @@ test("kept in its file, read back at the next start; a broken file starts a new 
 test("only what the window needs is kept about a work, and the reference is cut at 1,500 characters", async () => {
   const { history } = file();
   const e = await history.record(paper("AAAA"), "x".repeat(2000), {
-    work: { title: "T", authors: [1, 2, 3, 4, 5].map((n) => ({ family: `F${n}`, given: "G", orcid: "secret" })), abstract: "long", year: 2020, source: "OpenAlex" },
+    work: { title: "T", authors: Array.from({ length: 25 }, (_, n) => ({ family: `F${n}`, given: "G", orcid: "secret" })), abstract: "long", year: 2020, source: "OpenAlex" },
+    cands: [{ title: "A", authors: [], abstract: "long" }, { title: "B" }, { title: "C" }, { title: "D" }],
   });
   assert.equal(e.text.length, 1500);
-  assert.equal(e.work.authors.length, 3);
+  assert.equal(e.work.authors.length, 20);
   assert.equal(e.work.more, true);
+  assert.deepEqual(e.cands.map((c) => c.title), ["A", "B", "C"]);
+  assert.equal("abstract" in e.cands[0], false);
   assert.equal("abstract" in e.work, false);
   assert.equal("orcid" in e.work.authors[0], false);
 });

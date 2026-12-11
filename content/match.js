@@ -413,7 +413,11 @@
     const doi = r && r.DOI ? String(r.DOI).toLowerCase() : null;
     const title = (r && (r["article-title"] || r["volume-title"] || r["series-title"])) || "";
     const parts = [r?.author, r?.year, title, r?.["journal-title"], r?.volume, r?.["first-page"]].filter(Boolean);
-    return { doi, text: String(r?.unstructured || parts.join(" ")), title: String(title), author: String(r?.author || ""), year: Number.parseInt(r?.year, 10) || null };
+    // An entry deposited only as text ("Koh Y, Lee JM, … 2019."): its first name and its year, from the text.
+    const text = String(r?.unstructured || "");
+    const author = String(r?.author || (text ? text.split(/[,.(;]/)[0] : ""));
+    const year = Number.parseInt(r?.year, 10) || (text ? yearsIn(text)[0] : null) || null;
+    return { doi, text: String(r?.unstructured || parts.join(" ")), title: String(title), author, year };
   }
 
   /** The surname in a deposited author field, which comes as "Miow", "QH Miow" or "Kuo T.C.": its first word that isn't initials. */
@@ -472,8 +476,176 @@
     return at.text || null;
   }
 
+  /**
+   * The references in the publisher's deposited list that Zotero's reader didn't find in the PDF: each deposited entry
+   * no detected reference fits, even only likely (an unsure pair counts as found, so no reference is looked up twice).
+   * @param {{text:string,index?:number|null}[]} detected - the references Zotero found in the PDF
+   * @param {object[]} deposited - Crossref's "reference" list for the citing paper
+   * @returns {{text:string,index:number,doi:string|null,deposited:object}[]} in the list's order, numbered by place
+   */
+  function depositedExtras(detected, deposited) {
+    const refs = detected || [];
+    const list = (deposited || []).map(depositedEntry);
+    const n = list.length;
+    const claimed = new Set();
+    // Numbered references whose numbers line up with the list (most fit the entry at their number): each is the
+    // entry at its number, whatever its text (a reference cut short still holds its place).
+    const placed = refs.filter((r) => Number.isInteger(r.index) && r.index >= 1 && r.index <= n);
+    const fitting = placed.filter((r) => depositedFit(r.text, list[r.index - 1]) >= 1 || depositedCompletion(r.text, deposited, r.index));
+    const aligned = placed.length >= 3 && fitting.length >= 0.8 * placed.length;
+    const rest = [];
+    for (const r of refs) {
+      if (aligned && placed.includes(r)) claimed.add(r.index - 1);
+      else rest.push(r);
+    }
+    // The others (unnumbered, or numbered in another order): each takes the one entry it fits best, if any fits.
+    for (const r of rest) {
+      let best = -1;
+      let bestScore = 0;
+      list.forEach((d, k) => {
+        if (claimed.has(k)) return;
+        const f = depositedFit(r.text, d);
+        const score = f ? f + keyShare(r.text, d.text) : 0;
+        if (score > bestScore) {
+          best = k;
+          bestScore = score;
+        }
+      });
+      if (best >= 0) claimed.add(best);
+    }
+    const out = [];
+    list.forEach((d, k) => {
+      if (!claimed.has(k) && d.text.trim()) out.push({ text: d.text, index: k + 1, doi: d.doi, deposited: deposited[k] });
+    });
+    return out;
+  }
+
+  /**
+   * The publisher's deposited entry for a printed reference, paired as depositedDOIs pairs them: the entry at its
+   * number when it fits at all (or completes it), else the one entry that fits surely. Null when none does.
+   */
+  function depositedFor(entry, deposited, index) {
+    const raw = deposited || [];
+    if (!raw.length) return null;
+    if (Number.isInteger(index) && index >= 1 && index <= raw.length) {
+      const at = raw[index - 1];
+      if (depositedFit(entry, depositedEntry(at)) >= 1 || depositedCompletion(entry, raw, index)) return at;
+    }
+    const sure = raw.filter((r) => depositedFit(entry, depositedEntry(r)) === 2);
+    return sure.length === 1 ? sure[0] : null;
+  }
+
+  const INITIALS = /^(?:\p{Lu}\.?\s?-?){1,4}$/u;
+  /**
+   * The people (or the body) named before a title: "Pakos EE, Fotopoulos AD, Ioannidis JP", "Supuran, C.T., Neri,
+   * D.", "QH Miow", "World Health Organization". Surnames are the words with small letters, the rest initials.
+   */
+  function namesIn(segment) {
+    const s = String(segment || "")
+      .replace(/\([^)]*\d[^)]*\)/g, " ")
+      .replace(/\(?\b(?:1[5-9]|20)\d\d[a-z]?\)?/g, " ")
+      .replace(/\bet al\b\.?/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/[.,;:\s]+$/, "");
+    const out = [];
+    for (const p of s.split(/\s*(?:;|,|&|\band\b)\s*/).filter(Boolean)) {
+      if (INITIALS.test(p)) {
+        if (out.length && !out[out.length - 1].given && !out[out.length - 1].org) out[out.length - 1].given = p.replace(/\s+/g, "");
+        continue;
+      }
+      if (/\d/.test(p)) continue;
+      const words = p.split(" ");
+      const family = words.filter((w) => /\p{Ll}/u.test(w)).join(" ");
+      const given = words.filter((w) => !/\p{Ll}/u.test(w)).join("");
+      if (!family) continue;
+      if (!given && words.length >= 3) out.push({ family: p, given: "", org: true });
+      else out.push({ family, given });
+    }
+    return out.slice(0, 30);
+  }
+
+  /**
+   * A work made from a reference as it reads, for "Add as written" when no catalogue has it: the publisher's
+   * deposited fields where it gave them (so the title never carries the authors), else the reference's own text.
+   * Null when no title can be told.
+   * @returns {{title:string, authors:{family:string,given:string,org?:boolean}[], year:number|null, container:string,
+   *   volume:string|null, pages:string|null, isbn:string|null, url:string|null, type:string, text:string}|null}
+   */
+  function writtenWork(text, dep) {
+    const plain = stripLabel(dep?.unstructured || text);
+    const url = (plain.match(/https?:\/\/[^\s<>"]+/) || [])[0]?.replace(/(?:PMID:?)?[.,;:)\]]*$/i, "") || null;
+    // What isn't the work: where it is online and when that was looked at.
+    const bare = plain
+      .replace(/\b(?:Available (?:online|from|at)|Retrieved from|URL)\s*:?\s*https?:\/\/\S+/gi, " ")
+      .replace(/https?:\/\/\S+/g, " ")
+      .replace(/\(\s*(?:accessed|cited|retrieved)[^)]*\)|\[\s*(?:accessed|cited|retrieved)[^\]]*\]/gi, " ")
+      .replace(/\b(?:accessed|cited)(?: on)?\s+\d{1,2}\s+\w+\s+\d{4}|\b(?:accessed|cited)(?: on)?\s+\w+\s+\d{1,2},?\s+\d{4}/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const fielded = dep && (dep["article-title"] || dep["volume-title"]);
+    let title = String(fielded || titleGuess(bare) || "")
+      .replace(/[,;:\s]*\bAvailable (?:online|from|at)\b.*$/i, "")
+      .replace(/[.\s]+$/, "")
+      .trim();
+    if (!title) return null;
+    let at = bare.toLowerCase().indexOf(title.toLowerCase().slice(0, 30));
+    let lead = at > 0 ? bare.slice(0, at) : "";
+    if (!fielded) {
+      // Names run into the title with no stop between ("Coates J, Swindale A, Bilinsky P, 2007 Household Food…"): the
+      // title starts after the year.
+      const m = title.match(/^(.*?\p{Lu}{1,3}),?\s*\(?(?:1[5-9]|20)\d\d[a-z]?\)?[.,:]?\s+(.+)$/u);
+      if (m && namesIn(m[1]).length && m[1].split(/,\s*/).every((p) => /^[\p{L}'’ -]+\s\p{Lu}{1,3}$/u.test(p.trim()))) {
+        lead = `${lead} ${m[1]}`;
+        title = m[2];
+      }
+      // The first part of a reference names who made it: a body there ("National Statistical Office of Malawi.
+      // Malawi in Figures. 2016") is the author, and the title comes next.
+      const first = bare.split(/(?<=[.?!])\s+/)[0].replace(/[.\s]+$/, "");
+      if (at === 0 && title === first) {
+        const rest = titleGuess(bare.slice(first.length));
+        if (rest) {
+          lead = first;
+          title = rest.replace(/[.\s]+$/, "");
+        }
+      }
+      at = bare.toLowerCase().indexOf(title.toLowerCase().slice(0, 30));
+    }
+    if (title.split(/\s+/).length < 2) return null;
+    let authors = namesIn(lead);
+    const body = lead.replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/[.,;:\s]+$/, "").trim();
+    if (!authors.length && body && !/\d/.test(body)) authors = [{ family: body, given: "", org: true }];
+    if (!authors.length && dep?.author) authors = namesIn(dep.author);
+    const year = Number.parseInt(dep?.year, 10) || yearsIn(plain)[0] || null;
+    const isbn = (String(dep?.ISBN || "").match(/97[89]\d{10}|\d{9}[\dX]/i) || [])[0] || null;
+    let container = String(dep?.["journal-title"] || (dep?.["article-title"] && dep?.["volume-title"]) || dep?.["series-title"] || "");
+    // A journal named right after the title, then a volume or pages ("… a meta-analysis. J Nucl Med. 2005;46:958-63").
+    let journal = !!dep?.["journal-title"];
+    if (!container && at >= 0) {
+      const after = bare.slice(at + title.length).replace(/^[\s.?!]+/, "");
+      const name = after.split(/[.;]\s|\s(?=(?:1[5-9]|20)\d\d\b)/)[0].replace(/[.,\s]+$/, "");
+      if (name && /\p{L}{2}/u.test(name) && !/\d/.test(name) && name.split(/\s+/).length <= 8 && /\d+\s*\(\d+\)|\d+\s*:\s*\d+|\b(?:1[5-9]|20)\d\d\s*;\s*\d+/.test(after)) {
+        container = name;
+        journal = true;
+      }
+    }
+    const type = journal ? "journal-article" : isbn || (dep?.["volume-title"] && !dep?.["article-title"]) ? "book" : "document";
+    return { title, authors, year, container, volume: dep?.volume || null, pages: dep?.["first-page"] || null, isbn, url, type, text: plain };
+  }
+
+  /** The share of b's key words that a also has. */
+  function keyShare(a, b) {
+    const aw = new Set(normalize(stripLabel(a)).split(" "));
+    const kw = keyWords(b);
+    return kw.length ? kw.filter((w) => aw.has(w)).length / kw.length : 0;
+  }
+
   const api = {
     idsOfLinks,
+    depositedExtras,
+    depositedFor,
+    namesIn,
+    writtenWork,
     depositedCompletion,
     pmidOf,
     depositedEntry,
