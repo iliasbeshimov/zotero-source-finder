@@ -130,6 +130,31 @@
     return (att && att.parentItem) || null;
   }
 
+  /**
+   * What the lookup knows of the paper a reader shows: its DOI (the DOI field, else one in Extra), and its title,
+   * first author's surname and year (and whether it is a preprint), for finding its DOI when it has none.
+   * @returns {{doi:string|null, paper:{title:string, author:string, year:number|null, preprint:boolean}}|null}
+   */
+  function citingInfo(citing) {
+    if (!citing) return null;
+    try {
+      const field = (name) => {
+        try {
+          return String(citing.getField(name) || "").trim();
+        } catch {
+          return "";
+        }
+      };
+      const doi = field("DOI") || M.doiReadings(field("extra"))[0] || null;
+      const first = (citing.getCreators() || []).find((c) => c.lastName) || null;
+      const year = Number.parseInt(/\b(1[5-9]|20)\d\d\b/.exec(field("date"))?.[0], 10) || null;
+      const preprint = Zotero.ItemTypes.getName(citing.itemTypeID) === "preprint";
+      return { doi, paper: { title: field("title"), author: first ? first.lastName : "", year, preprint } };
+    } catch {
+      return null;
+    }
+  }
+
   /** The PDF a reader shows, as spots.js names it: its attachment's "<libraryID>/<key>". */
   function fileOf(reader) {
     const att = reader && Zotero.Items.get(reader.itemID);
@@ -394,5 +419,5 @@
     return { tick, invalidate, removeAll, linksFor, spotsFor, setUI: (u) => (ui = u) };
   }
 
-  root.SFReader = { viewOf, overlaysOf, entriesForSelection, citingOf, fileOf, plainPosition, createLinker, keyOf };
+  root.SFReader = { viewOf, overlaysOf, entriesForSelection, citingOf, citingInfo, fileOf, plainPosition, createLinker, keyOf };
 })(this);

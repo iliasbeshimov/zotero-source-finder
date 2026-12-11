@@ -22,12 +22,11 @@
       }
     };
     const keyOf = (citing) => `${citing.libraryID}/${citing.key}`;
-    const doiOf = (citing) => {
-      try {
-        return String(citing.getField("DOI") || "").trim() || M.doiReadings(String(citing.getField("extra") || ""))[0] || null;
-      } catch {
-        return null;
-      }
+    // The paper's DOI: in Zotero (its DOI field, Extra), else Crossref's for its very title, first author and year.
+    const doiOf = async (citing) => {
+      const info = root.SFReader.citingInfo(citing);
+      if (!info) return null;
+      return info.doi || (await lookup.doiByTitle(info.paper).catch(() => null));
     };
     const titleOf = (citing) => {
       try {
@@ -48,7 +47,7 @@
         found = root.SFReader.overlaysOf(reader);
       }
       const detected = (found?.references || []).map((r) => ({ text: r.text, index: r.index ?? null, links: r.links || [] }));
-      const citingDOI = doiOf(citing);
+      const citingDOI = await doiOf(citing);
       // The publisher's list, else Semantic Scholar's. Its entries no found reference takes are listed too: from a
       // list in no order (Semantic Scholar's) only when Zotero found none at all, since there a stray entry or one
       // paired wrongly would be looked up twice.

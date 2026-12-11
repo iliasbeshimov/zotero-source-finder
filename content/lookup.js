@@ -120,6 +120,22 @@
     };
   }
 
+  /** An entry of OpenAlex's reference list of a paper (a work it cites), in the deposited list's shape, like fromS2Reference. */
+  function fromOpenAlexReference(w) {
+    const work = fromOpenAlex(w);
+    if (!work) return null;
+    const names = work.authors.map((a) => `${a.given} ${a.family}`.trim());
+    const first = work.authors[0]?.family || "";
+    const who = names.length > 3 ? `${names.slice(0, 3).join(", ")} et al.` : names.join(", ");
+    return {
+      ...(work.doi ? { DOI: work.doi } : {}),
+      ...(first ? { author: first } : {}),
+      ...(work.year ? { year: String(work.year) } : {}),
+      "article-title": work.title,
+      unstructured: `${who}${who ? " " : ""}${work.year ? `(${work.year}). ` : ""}${work.title}.`,
+    };
+  }
+
   /** A Europe PMC result ("lite") as a candidate record. Its authors come as one string: "Gambarini G, Di Nardo D". */
   function fromEuropePMC(r) {
     if (!r || !r.title) return null;
@@ -443,13 +459,89 @@
     }
 
     /**
+     * OpenAlex's reference list of a paper, for one neither its publisher nor Semantic Scholar has a list of: its
+     * record names the works it cites (a free request), then those works come 50 to a request. In the deposited
+     * list's shape, in no particular order. Empty when OpenAlex has none or refuses (a list request counts against
+     * the day's allowance, like a search).
+     */
+    const OPENALEX_LIST_SELECT = "id,doi,title,display_name,publication_year,authorships,type,type_crossref";
+    const oaLists = new Map();
+    function openAlexReferences(doi) {
+      const key = String(doi || "").toLowerCase().trim();
+      if (!/^10\.\d{4,9}\/\S+$/.test(key)) return Promise.resolve([]);
+      if (!oaLists.has(key)) {
+        const p = (async () => {
+          const notes = new Map();
+          const checked = new Set();
+          const r = await openAlex(`/works/doi:${encodeURIComponent(key)}?select=id,referenced_works`, "single", notes, checked);
+          if (!r || r.status !== 200) {
+            if (!r) oaLists.delete(key);
+            return [];
+          }
+          const ids = ((r.json && r.json.referenced_works) || []).map((u) => String(u).split("/").pop()).filter((w) => /^W\d+$/.test(w));
+          const out = [];
+          for (let i = 0; i < ids.length; i += 50) {
+            const q = await openAlex(`/works?filter=openalex_id:${ids.slice(i, i + 50).join("|")}&per-page=50&select=${OPENALEX_LIST_SELECT}`, "search", notes, checked);
+            if (!q || q.status !== 200) {
+              // Half a list would pair wrongly: none, and ask again next time.
+              oaLists.delete(key);
+              return [];
+            }
+            out.push(...((q.json && q.json.results) || []).map(fromOpenAlexReference).filter(Boolean));
+          }
+          return out;
+        })();
+        oaLists.set(key, p);
+      }
+      return oaLists.get(key);
+    }
+
+    /**
      * The reference list behind a paper: the one its publisher deposited with Crossref, in its printed order, else
-     * Semantic Scholar's, in no particular order. { list, ordered }.
+     * Semantic Scholar's, else OpenAlex's, both in no particular order. { list, ordered, from }.
      */
     async function referenceList(doi) {
       const deposited = await depositedList(doi).catch(() => []);
-      if (deposited.length) return { list: deposited, ordered: true };
-      return { list: await s2References(doi).catch(() => []), ordered: false };
+      if (deposited.length) return { list: deposited, ordered: true, from: "publisher's list" };
+      const s2 = await s2References(doi).catch(() => []);
+      if (s2.length) return { list: s2, ordered: false, from: "Semantic Scholar's list" };
+      return { list: await openAlexReferences(doi).catch(() => []), ordered: false, from: "OpenAlex's list" };
+    }
+
+    /**
+     * A paper's DOI from its title, for one whose Zotero item has none (so its reference list can be found): Crossref's
+     * record with the very same title, first author and year (a year either way: online and in print). Of a preprint
+     * and its published version, the one the item is (a preprint, or not). Null unless exactly one DOI fits.
+     * @param {{title?:string, author?:string, year?:number|null, preprint?:boolean}} paper - author: the first author's surname
+     */
+    const titleDOIs = new Map();
+    function doiByTitle({ title, author, year, preprint = false } = {}) {
+      const t = M.normalize(title || "");
+      const surname = M.normalize(author || "");
+      if (t.split(" ").length < 3 || !surname) return Promise.resolve(null);
+      const key = `${t}|${surname}|${year || ""}|${preprint ? "p" : ""}`;
+      if (!titleDOIs.has(key)) {
+        const q = encodeURIComponent(`${title} ${author}`.slice(0, SEARCH_CHARS));
+        const p = crossref(`/works?rows=10&select=${CROSSREF_SELECT}&query.bibliographic=${q}`).then((r) => {
+          if (r.status !== 200) {
+            titleDOIs.delete(key);
+            return null;
+          }
+          // The title with its subtitle or without: Zotero keeps "Title: Subtitle", Crossref has them apart.
+          const fits = ((r.json && r.json.message && r.json.message.items) || [])
+            .filter((m) => m && !["component", "peer-review", "grant"].includes(m.type) && M.normalize((m.title && m.title[0]) || "") !== "")
+            .filter((m) => M.normalize(m.title[0]) === t || M.normalize(`${m.title[0]} ${(m.subtitle && m.subtitle[0]) || ""}`) === t)
+            .map(fromCrossref)
+            .filter((w) => w && M.normalize(w.authors?.[0]?.family || "") === surname && (!year || !w.year || Math.abs(w.year - year) <= 1));
+          const one = (ws) => {
+            const dois = [...new Set(ws.map((w) => String(w.doi).toLowerCase()))];
+            return dois.length === 1 ? dois[0] : null;
+          };
+          return one(fits) || one(fits.filter((w) => (w.type === "posted-content") === !!preprint));
+        });
+        titleDOIs.set(key, p);
+      }
+      return titleDOIs.get(key);
     }
 
     async function europePMC(query, size, notes, checked) {
@@ -522,7 +614,7 @@
      *   checked: the sources that answered; skipped: those that refused ("limited", "busy", "daily") or didn't
      *   answer ("down").
      */
-    async function resolve(entry, { onStep, hints = {}, citingDOI = null } = {}) {
+    async function resolve(entry, { onStep, hints = {}, citingDOI = null, citing = null } = {}) {
       let text = M.stripLabel(entry).slice(0, 1200);
       const notes = new Map();
       const checked = new Set();
@@ -537,19 +629,26 @@
       const linked = (hints.dois || []).map((d) => String(d).toLowerCase());
       let listed = [];
       let listFrom = "publisher's list";
+      // The title of the reference as its list gives it, when its entry there has no DOI: spelt without the PDF's
+      // glued words ("ofovarian") or a line's lost letter, so searched by too.
+      let listedTitle = null;
       const printed = M.doiReadings(text).slice(0, 3);
+      // A paper with no DOI in Zotero: its DOI by its title, for its reference list.
+      if (!citingDOI && citing) citingDOI = await doiByTitle(citing).catch(() => null);
       if (citingDOI) {
         try {
           // Its printed number, from the reader or else from its label ("12.", "[12]").
           const label = /^\s*\[?(\d{1,4})[\].)]?\s/.exec(String(entry));
           const index = Number.isInteger(hints.index) ? hints.index : label ? Number(label[1]) : null;
-          const { list, ordered } = await referenceList(citingDOI);
-          if (!ordered) listFrom = "Semantic Scholar's list";
+          const { list, ordered, from } = await referenceList(citingDOI);
+          listFrom = from || listFrom;
           // A reference cut short: searched and judged with the publisher's own text of it. A list in no order
           // (Semantic Scholar's) is paired by fit alone, never by number.
           const rest = ordered ? M.depositedCompletion(entry, list, index) : null;
           if (rest) text = `${text} ${rest}`.slice(0, 1200);
           listed = M.depositedDOIs(rest ? `${entry} ${rest}` : entry, list, ordered ? index : null);
+          const paired = listed.length ? null : M.depositedFor(rest ? `${entry} ${rest}` : entry, list, ordered ? index : null);
+          if (paired) listedTitle = paired["article-title"] || paired["volume-title"] || (paired.unstructured ? M.titleGuess(paired.unstructured) : null);
         } catch {}
       }
       const ids = {
@@ -593,17 +692,21 @@
       // 4–7. By title: Europe PMC (free, no daily allowance), OpenAlex, then Semantic Scholar's title match, then
       //      Open Library for what reads like a book.
       const title = M.titleGuess(text);
-      if (title && !strong()) {
+      const titles = [title, listedTitle].filter((t, k, all) => t && all.findIndex((u) => u && M.normalize(u) === M.normalize(t)) === k);
+      for (const t of titles) {
+        if (strong()) break;
         step("Europe PMC");
-        pool.push(...(await europePMCSearch(title, notes, checked)));
+        pool.push(...(await europePMCSearch(t, notes, checked)));
       }
-      if (title && !strong()) {
+      for (const t of titles) {
+        if (strong()) break;
         step("OpenAlex");
-        pool.push(...(await openAlexSearch(title, notes, checked)));
+        pool.push(...(await openAlexSearch(t, notes, checked)));
       }
-      if (title && !strong()) {
+      for (const t of titles) {
+        if (strong()) break;
         step("Semantic Scholar");
-        pool.push(...(await semanticScholarMatch(title, notes, checked)));
+        pool.push(...(await semanticScholarMatch(t, notes, checked)));
       }
       if (title && !strong() && bookLike(text)) {
         step("Open Library");
@@ -702,10 +805,10 @@
       };
     }
 
-    return { resolve, preprintOf, checkOpenAlex, status, crossrefByDOI, crossrefSearch, openAlexSearch, europePMCSearch, depositedList, s2References, referenceList };
+    return { resolve, preprintOf, checkOpenAlex, status, crossrefByDOI, crossrefSearch, openAlexSearch, europePMCSearch, depositedList, s2References, openAlexReferences, referenceList, doiByTitle };
   }
 
-  const api = { createLookup, fromCrossref, fromOpenAlex, fromSemanticScholar, fromS2Reference, fromOpenLibrary, fromEuropePMC, arxivEntries };
+  const api = { createLookup, fromCrossref, fromOpenAlex, fromSemanticScholar, fromS2Reference, fromOpenAlexReference, fromOpenLibrary, fromEuropePMC, arxivEntries };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.SFLookup = api;
 })(this);

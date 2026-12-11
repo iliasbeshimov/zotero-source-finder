@@ -481,11 +481,9 @@
     /** What the lookup gets besides the text: the identifiers the reference links to, its number, the citing paper's DOI. */
     function findOptions(entry, ctx) {
       const ids = M.idsOfLinks(entry.links);
-      let citingDOI = null;
-      try {
-        citingDOI = ctx?.citing ? String(ctx.citing.getField("DOI") || "").trim() || null : null;
-      } catch {}
-      return { hints: { ...ids, index: entry.index ?? null }, citingDOI };
+      // The paper's DOI (its field, else Extra), or its title, author and year for the lookup to find its DOI by.
+      const info = ctx?.citing ? root.SFReader.citingInfo(ctx.citing) : null;
+      return { hints: { ...ids, index: entry.index ?? null }, citingDOI: info?.doi || null, citing: info && !info.doi ? info.paper : null };
     }
 
     async function resolveRow(row, doc, entry, ctx, alerts) {

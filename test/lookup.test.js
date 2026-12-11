@@ -290,3 +290,100 @@ test("no list deposited with Crossref: Semantic Scholar's list of the paper, pai
   await lookup.resolve("2. Roe B. Gadgets and their keepers. 2020.", { citingDOI: "10.9999/bare", hints: { index: 2 } });
   assert.equal(calls.filter((c) => s2List(c.url)).length, 1);
 });
+
+test("no list with Crossref or Semantic Scholar: OpenAlex's, from the works its record cites, 50 to a request", async () => {
+  const { fromOpenAlexReference } = require("../content/lookup.js");
+  const e = fromOpenAlexReference({ doi: "https://doi.org/10.1234/WIDGETS", title: "A study of widgets in the wild", publication_year: 2019, authorships: [{ author: { display_name: "Jane Smith" } }] });
+  assert.deepEqual([e.DOI, e.author, e.year, e["article-title"]], ["10.1234/widgets", "Smith", "2019", "A study of widgets in the wild"]);
+  const ids = Array.from({ length: 60 }, (_, k) => `https://openalex.org/W${100 + k}`);
+  const oaRecord = (url) => url.startsWith("https://api.openalex.org/works/doi:10.9999%2Foa?select=id,referenced_works");
+  const oaBatch = (url) => url.startsWith("https://api.openalex.org/works?filter=openalex_id:");
+  const { lookup, calls } = fakeNet((url) => {
+    if (url.startsWith("https://api.crossref.org/works/10.9999")) return { status: 200, json: { message: { DOI: "10.9999/oa" } } };
+    if (url.startsWith("https://api.semanticscholar.org/graph/v1/paper/DOI:10.9999%2Foa/references")) return { status: 404, json: {} };
+    if (oaRecord(url)) return { status: 200, json: { id: "https://openalex.org/W1", referenced_works: ids } };
+    if (oaBatch(url))
+      return url.includes("W100|")
+        ? { status: 200, json: { results: [{ id: "https://openalex.org/W100", doi: "https://doi.org/10.1234/widgets", title: "A study of widgets in the wild", publication_year: 2019, authorships: [{ author: { display_name: "Jane Smith" } }] }] } }
+        : { status: 200, json: { results: [] } };
+    if (url.startsWith("https://api.crossref.org/works/10.1234%2Fwidgets")) return { status: 200, json: { message: widget } };
+    return nothing(url);
+  });
+  const r = await lookup.resolve("1. Smith J, Jones K. A study of widgets in the wild. Journal of Widgets. 2019;12(3):45-67.", { citingDOI: "10.9999/oa", hints: { index: 1 } });
+  assert.equal(r.status, "found");
+  assert.equal(r.work.doi, "10.1234/widgets");
+  assert.equal(r.via, "OpenAlex's list");
+  // Its 60 works in two requests, and the list asked for once per paper.
+  await lookup.resolve("2. Roe B. Gadgets and their keepers. 2020.", { citingDOI: "10.9999/oa", hints: { index: 2 } });
+  assert.equal(calls.filter((c) => oaRecord(c.url)).length, 1);
+  assert.equal(calls.filter((c) => oaBatch(c.url)).length, 2);
+});
+
+test("OpenAlex refusing part of its list: no list (half of one would pair wrongly), asked again next time", async () => {
+  let refuse = true;
+  const { lookup } = fakeNet((url) => {
+    if (url.startsWith("https://api.openalex.org/works/doi:10.9999%2Foa")) return { status: 200, json: { referenced_works: ["https://openalex.org/W5"] } };
+    if (url.startsWith("https://api.openalex.org/works?filter=openalex_id:"))
+      return refuse ? { status: 429, json: { message: "daily budget" }, headers: { "x-ratelimit-remaining-usd": "0" } } : { status: 200, json: { results: [{ id: "W5", title: "Five", publication_year: 2001 }] } };
+    return nothing(url);
+  });
+  assert.deepEqual(await lookup.openAlexReferences("10.9999/oa"), []);
+  refuse = false;
+  // Refused for the day: still none until the allowance is back.
+  assert.deepEqual(await lookup.openAlexReferences("10.9999/oa"), []);
+});
+
+test("a paper with no DOI in Zotero: Crossref's DOI for its very title, first author and year, only when one fits", async () => {
+  const items = [
+    { DOI: "10.5/review", title: ["Widgets revisited at last"], author: [{ family: "Smith" }], issued: { "date-parts": [[2021]] }, type: "peer-review" },
+    { DOI: "10.5/main", title: ["Widgets revisited at last"], subtitle: ["A second look"], author: [{ family: "Smith", given: "J" }], issued: { "date-parts": [[2021]] }, type: "journal-article" },
+    { DOI: "10.5/other", title: ["Widgets revisited at last"], author: [{ family: "Doe" }], issued: { "date-parts": [[2021]] }, type: "journal-article" },
+  ];
+  const { lookup, calls } = fakeNet((url) => (crossrefSearch(url) ? { status: 200, json: { message: { items } } } : nothing(url)));
+  assert.equal(await lookup.doiByTitle({ title: "Widgets Revisited at Last: A Second Look", author: "Smith", year: 2022 }), "10.5/main");
+  assert.equal(await lookup.doiByTitle({ title: "Widgets revisited at last", author: "Smith", year: 2021 }), "10.5/main");
+  // Asked once for the same paper.
+  await lookup.doiByTitle({ title: "Widgets revisited at last", author: "Smith", year: 2021 });
+  assert.equal(calls.filter((c) => crossrefSearch(c.url)).length, 2);
+  assert.equal(await lookup.doiByTitle({ title: "Widgets revisited at last", author: "Smith", year: 2015 }), null);
+  assert.equal(await lookup.doiByTitle({ title: "Widgets revisited at last", author: "Brown", year: 2021 }), null);
+  assert.equal(await lookup.doiByTitle({ title: "Widgets at last", author: "Smith", year: 2021 }), null);
+  // A preprint and its published version, same title, author and year: the one the Zotero item is.
+  const both = [items[1], { ...items[1], DOI: "10.31234/osf.io/pre", type: "posted-content" }];
+  const pair = fakeNet((url) => (crossrefSearch(url) ? { status: 200, json: { message: { items: both } } } : nothing(url)));
+  assert.equal(await pair.lookup.doiByTitle({ title: "Widgets revisited at last", author: "Smith", year: 2021 }), "10.5/main");
+  assert.equal(await pair.lookup.doiByTitle({ title: "Widgets revisited at last", author: "Smith", year: 2021, preprint: true }), "10.31234/osf.io/pre");
+  const twice = fakeNet((url) => (crossrefSearch(url) ? { status: 200, json: { message: { items: [items[1], { ...items[1], DOI: "10.5/copy" }] } } } : nothing(url)));
+  assert.equal(await twice.lookup.doiByTitle({ title: "Widgets revisited at last", author: "Smith", year: 2021 }), null);
+});
+
+test("a reference of a paper with no DOI in Zotero: the paper's list, by the DOI its title gives", async () => {
+  const paper = { DOI: "10.7777/paper", title: ["On the keeping of widgets"], author: [{ family: "Roe" }], issued: { "date-parts": [[2023]] }, type: "journal-article" };
+  const { lookup } = fakeNet((url) => {
+    if (crossrefSearch(url) && url.includes("keeping")) return { status: 200, json: { message: { items: [paper] } } };
+    if (url.startsWith("https://api.crossref.org/works/10.7777%2Fpaper")) return { status: 200, json: { message: { ...paper, reference: [{ key: "r1", DOI: "10.1234/widgets", author: "Smith", year: "2019", "article-title": "A study of widgets in the wild" }] } } };
+    if (url.startsWith("https://api.crossref.org/works/10.1234%2Fwidgets")) return { status: 200, json: { message: widget } };
+    return nothing(url);
+  });
+  const r = await lookup.resolve("1. Smith J. A study of widgets in the wild. 2019.", { hints: { index: 1 }, citing: { title: "On the keeping of widgets", author: "Roe", year: 2023 } });
+  assert.equal(r.status, "found");
+  assert.equal(r.via, "publisher's list");
+});
+
+test("a reference whose list entry has no DOI: searched by the list's title too, spelt without the PDF's glued words", async () => {
+  const pubmed = { id: "27281838", source: "MED", pmid: "27281838", title: "Diagnosis and Management of Ovarian Cancer.", authorString: "Doubeni CA, Doubeni AR, Myers AE.", pubYear: "2016", journalTitle: "Am Fam Physician" };
+  const asked = [];
+  const { lookup } = fakeNet((url) => {
+    if (url.startsWith("https://api.crossref.org/works/10.8888")) return { status: 200, json: { message: { DOI: "10.8888/p", reference: [{ key: "r1", author: "CA Doubeni", year: "2016", unstructured: "Doubeni, C. A., Doubeni, A. R. & Myers, A. E. Diagnosis and management of ovarian cancer. Am. Fam. physician 93, 937–944 (2016)." }] } } };
+    if (europePMC(url)) {
+      const q = decodeURIComponent(url.split("query=")[1]);
+      asked.push(q);
+      return { status: 200, json: { resultList: { result: q.includes("management of ovarian") ? [pubmed] : [] } } };
+    }
+    return nothing(url);
+  });
+  const r = await lookup.resolve("2. Doubeni, C. A., Doubeni, A. R. & Myers, A. E. Diagnosis and management ofovarian cancer. Am. Fam. physician 93, 937–944 (2016).", { citingDOI: "10.8888/p", hints: { index: 2 } });
+  assert.equal(r.status, "found");
+  assert.equal(r.work.pmid, "27281838");
+  assert.ok(asked.some((q) => q.includes("ofovarian")), "the printed title first");
+});
