@@ -164,6 +164,8 @@
     async function each(citing, rows, fn) {
       const key = keyOf(citing);
       const run = runs.get(key) || { key, title: titleOf(citing), total: 0, done: 0, running: false };
+      // One at a time: a second click while adding does nothing.
+      if (run.adding || run.running) return;
       runs.set(key, run);
       run.adding = true;
       run.addTotal = rows.length;
