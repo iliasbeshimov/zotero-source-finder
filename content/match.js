@@ -303,6 +303,11 @@
 
     const idBy = pmidEq ? "pmid" : doiEq ? "doi" : "arxiv";
     if (idEq && share >= 0.5) return { level: "strong", by: idBy, score };
+    // The PDF's text can glue a line's last word to the next ("communicativedevelopment"): with an identifier behind
+    // the record, and its first author and year in the reference, such words count too.
+    const squashed = squash(entry);
+    const glued = kw.length ? kw.filter((w) => eWords.has(w) || (w.length >= 5 && squashed.includes(w))).length / kw.length : 0;
+    if (idEq && glued >= 0.5 && authorOk && yearOk !== false) return { level: "strong", by: idBy, score };
     if (idEq) return { level: "weak", by: `${idBy}, other title`, score };
     // A chapter cited "In: Roe B, editor. The Big Book…": the book's title is inside the reference and its editor's
     // name too, yet the book is not the work cited. Shown, labelled, never accepted on its own.

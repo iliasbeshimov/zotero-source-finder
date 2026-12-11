@@ -437,3 +437,12 @@ test("a printed reference's deposited entry: at its number when it fits, else th
   assert.equal(M.depositedFor("Roe B. Gadgets and their keepers. 2020.", dep, null), dep[1]);
   assert.equal(M.depositedFor("Doe C. Something else. 2001.", dep, null), null);
 });
+
+test("a DOI from the list, its title's words glued together by the PDF: still that work, when author and year agree", () => {
+  const entry = "50. Fenson L, Marchman VA, Thal DJ, Dale PS, Reznick JS, Bates E. MacArthur-Bates communicativedevelopment inventories; user's guide and technical manual, 2d ed. Reference & Research BookNews. 2007.";
+  const rec = { doi: "10.1037/t11538-000", title: "MacArthur-Bates Communicative Development Inventories, Second Edition", authors: [{ family: "Fenson" }, { family: "Marchman" }], year: 2006, type: "dataset" };
+  assert.equal(M.judge(entry, rec, { dois: ["10.1037/t11538-000"] }).level, "strong");
+  // Not without the identifier, nor with another first author.
+  assert.notEqual(M.judge(entry, rec, {}).level, "strong");
+  assert.equal(M.judge(entry, { ...rec, authors: [{ family: "Roe" }] }, { dois: ["10.1037/t11538-000"] }).level, "weak");
+});
