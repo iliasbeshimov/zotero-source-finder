@@ -341,6 +341,24 @@ test("the publisher's deposited list: the entry in the same place, else the one 
   assert.deepEqual(M.depositedDOIs("9. Doe J. Something else entirely. Nature 1999.", list, 9), []);
 });
 
+test("the publisher's list: a reference whose own entry has no DOI never takes the DOI of another by the same authors", () => {
+  // Paper 10's list: entry 14 is this reference with no DOI; entry 12, by the same group a year later, has one.
+  const list = [
+    { key: "ref_12", DOI: "10.1111/aej.12294", unstructured: "Gambarini, G., Piasecki, L., Miccoli, G., Gaimari, G., Di Giorgio, R., Di Nardo, D., Azim, A.A., and Testarelli, L. (2018). Classification and cyclic fatigue evaluation of new kinematics for endodontic instruments. Aust. Endod. J., (in press)." },
+    { key: "ref_13", author: "Gambarini", year: "2015", "article-title": "Deformations and cyclic fatigue resistance of nickel-titanium instruments inside a sequence", "journal-title": "Ann. Stomatol." },
+    { key: "ref_14", author: "Gambarini", year: "2017", "article-title": "The Influence of a new clinical motion for endodontic instruments on the incidence of postoperative pain", "journal-title": "Clin. Ter.", volume: "168", "first-page": "e23" },
+  ];
+  const entry = "14. Gambarini, G.; Di Nardo, D.; Miccoli, G.; Guerra, F.; Di Giorgio, R.; Di Giorgio, G.; Glassman, G.; Piasecki, L.;Testarelli, L. The Influence of a new clinical motion for endodontic instruments on the incidence ofpostoperative pain. Clin. Ter. 2017, 168, e23–e27.";
+  assert.deepEqual(M.depositedDOIs(entry, list, 3), []);
+  // Paired by fit alone (a list in no order): its own entry fits surely too, so no single entry gives a DOI.
+  assert.deepEqual(M.depositedDOIs(entry, list, null), []);
+  // Its own entry is still its pair, for the list's title.
+  assert.equal(M.depositedFor(entry, list, 3).key, "ref_14");
+  // The entry with the DOI, printed: its DOI.
+  const twelve = "12. Gambarini, G.; Piasecki, L.; Miccoli, G.; Gaimari, G.; Di Giorgio, R.; Di Nardo, D.; Azim, A.A.; Testarelli, L. Classification and cyclic fatigue evaluation of new kinematics for endodontic instruments. Aust. Endod. J. 2018, (in press).";
+  assert.deepEqual(M.depositedDOIs(twelve, list, 1), ["10.1111/aej.12294"]);
+});
+
 test("a reference cut short is completed from the publisher's list, a whole one never", () => {
   const list = [{}, { DOI: "10.1038/onc.2014.136", author: "QH Miow", year: "2015", unstructured: "Miow, Q. H. et al. Epithelial-mesenchymal status renders differential responses to cisplatin in ovarian cancer. Oncogene 34, 1899–1907 (2015)." }];
   const cut = "2. Miow, Q. H. et al. Epithelial-mesenchymal status renders differential responses";

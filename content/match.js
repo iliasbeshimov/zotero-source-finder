@@ -462,7 +462,9 @@
 
   /**
    * The DOIs the publisher's deposited list gives for a printed reference: the entry in the same place in the list
-   * when it fits at all (lists are deposited in printed order), else the one entry that fits surely.
+   * when it fits at all (lists are deposited in printed order), else the one entry that fits surely. An entry in its
+   * place that surely is it but has no DOI gives none: another entry by the same group of authors, which can fit
+   * surely on their names alone, never lends it its DOI.
    * @param {string} entry - the reference as printed
    * @param {object[]} deposited - Crossref's "reference" list for the citing paper
    * @param {number|null} index - the reference's printed number
@@ -471,9 +473,11 @@
     const list = (deposited || []).map(depositedEntry);
     if (!list.length) return [];
     const at = Number.isInteger(index) && index >= 1 && index <= list.length ? list[index - 1] : null;
-    if (at && at.doi && depositedFit(entry, at) >= 1) return [at.doi];
-    const sure = list.filter((d) => d.doi && depositedFit(entry, d) === 2);
-    return sure.length === 1 ? [sure[0].doi] : [];
+    const fitAt = at ? depositedFit(entry, at) : 0;
+    if (at && at.doi && fitAt >= 1) return [at.doi];
+    if (at && fitAt === 2) return [];
+    const sure = list.filter((d) => depositedFit(entry, d) === 2);
+    return sure.length === 1 && sure[0].doi ? [sure[0].doi] : [];
   }
 
   /**
