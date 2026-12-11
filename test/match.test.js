@@ -69,6 +69,17 @@ test("printed labels are not part of the reference", () => {
 test("years outside DOIs and addresses", () => {
   assert.deepEqual(M.yearsIn("J Biomech. 2018; 73:108–18. https://doi.org/10.1016/j.jbiomech.2018.03.039"), [2018]);
   assert.deepEqual(M.yearsIn("doi:10.1016/j.jbiomech.2019.03.039"), []);
+  // The PDF lost the space after the journal: still its year.
+  assert.deepEqual(M.yearsIn("Scand. J. Clin. Lab. Investig.1968, 97, 77–89."), [1968]);
+  assert.deepEqual(M.yearsIn("J Biol Chem.1998; 273(28):17634–42."), [1998]);
+  // Inside a number, or a page after "pp.": not a year.
+  assert.deepEqual(M.yearsIn("Weight 0.1968 g; dose 12/2019; pp.1890."), []);
+});
+
+test("a year glued to the journal by the PDF still counts: Bøyum's record, with its subtitle", () => {
+  const entry = "30. Boyum, A. Isolation of mononuclear cells and granulocytes from human blood. Scand. J. Clin. Lab. Investig.1968, 97, 77–89.";
+  const rec = { title: "Isolation of mononuclear cells and granulocytes from human blood. Isolation of monuclear cells by one centrifugation, and of granulocytes by combining centrifugation and sedimentation at 1 g", authors: [{ family: "Bøyum" }], year: 1968, pmid: "4179068" };
+  assert.equal(M.judge(entry, rec, {}).level, "strong");
 });
 
 test("the printed DOI and the record's title words: strong", () => {

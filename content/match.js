@@ -157,7 +157,8 @@
       .replace(/https?:\/\/\S+/g, " ");
     const max = new Date().getFullYear() + 1;
     const out = [];
-    for (const m of s.matchAll(/(?<![\d/.])(1[89]\d\d|20\d\d)(?![\d/])/g)) {
+    // Not inside a number ("0.1968", "123/2019"), but after a word whose space the PDF lost ("Investig.1968"; not "pp.1890").
+    for (const m of s.matchAll(/(?:(?<![\d/.])|(?<=\p{L}{2}\.)(?<!\bpp\.))(1[89]\d\d|20\d\d)(?![\d/])/gu)) {
       const y = Number(m[1]);
       if (y >= 1800 && y <= max && !out.includes(y)) out.push(y);
     }
