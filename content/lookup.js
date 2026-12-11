@@ -698,15 +698,16 @@
         step("Europe PMC");
         pool.push(...(await europePMCSearch(t, notes, checked)));
       }
-      for (const t of titles) {
-        if (strong()) break;
+      // OpenAlex (a search counts against the day's allowance) and Semantic Scholar (one slow pool) once: by the list's
+      // title when there is one, spelt as the publisher has it.
+      const once = listedTitle || title;
+      if (once && !strong()) {
         step("OpenAlex");
-        pool.push(...(await openAlexSearch(t, notes, checked)));
+        pool.push(...(await openAlexSearch(once, notes, checked)));
       }
-      for (const t of titles) {
-        if (strong()) break;
+      if (once && !strong()) {
         step("Semantic Scholar");
-        pool.push(...(await semanticScholarMatch(t, notes, checked)));
+        pool.push(...(await semanticScholarMatch(once, notes, checked)));
       }
       if (title && !strong() && bookLike(text)) {
         step("Open Library");
