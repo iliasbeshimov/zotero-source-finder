@@ -446,3 +446,20 @@ test("a DOI from the list, its title's words glued together by the PDF: still th
   assert.notEqual(M.judge(entry, rec, {}).level, "strong");
   assert.equal(M.judge(entry, { ...rec, authors: [{ family: "Roe" }] }, { dois: ["10.1037/t11538-000"] }).level, "weak");
 });
+
+test("a record with the reference's whole title and a subtitle it leaves out: that work, by its author and year", () => {
+  const entry = "30. Boyum, A. Isolation of mononuclear cells and granulocytes from human blood. Scand. J. Clin. Lab. Investig. 1968, 97, 77–89.";
+  const rec = { title: "Isolation of mononuclear cells and granulocytes from human blood. Isolation of monuclear cells by one centrifugation, and of granulocytes by combining centrifugation and sedimentation at 1 g", authors: [{ family: "Bøyum" }], year: 1968, pmid: "4179068" };
+  assert.equal(M.judge(entry, rec, {}).level, "strong");
+  // Not another year, nor another first author, nor a title that only begins the same.
+  assert.notEqual(M.judge(entry, { ...rec, year: 1976 }, {}).level, "strong");
+  assert.notEqual(M.judge(entry, { ...rec, authors: [{ family: "Roe" }] }, {}).level, "strong");
+  assert.notEqual(M.judge(entry, { ...rec, title: "Isolation of mononuclear cells and granulocytes from human bone marrow" }, {}).level, "strong");
+  // A reference cut short, with no year: never on its title's start alone.
+  assert.notEqual(M.judge("31. Boyum, A. Isolation of mononuclear cells and granulocytes from human blood", rec, {}).level, "strong");
+});
+
+test("letters with no accent to take off are spelt out, not lost: Bøyum is Boyum, Łukasz is Lukasz", () => {
+  assert.equal(M.normalize("Bøyum, Łukasz; Straße"), "boyum lukasz strasse");
+  assert.equal(M.judge("Boyum A. Isolation of mononuclear cells and granulocytes from human blood. 1968.", { title: "Isolation of mononuclear cells and granulocytes from human blood", authors: [{ family: "Bøyum" }], year: 1968 }, {}).level, "strong");
+});

@@ -14,8 +14,11 @@
   // ---------- text
 
   /** Lower case, accents and ligatures folded, curly quotes straightened. */
+  // Letters with no accent to take off: spelt out as a reader writes them without it ("Bøyum" as "Boyum").
+  const PLAIN = { ø: "o", Ø: "O", ł: "l", Ł: "L", æ: "ae", Æ: "AE", œ: "oe", Œ: "OE", ß: "ss", đ: "d", Đ: "D", ð: "d", Ð: "D", þ: "th", Þ: "Th", ı: "i" };
   function fold(s) {
     return String(s ?? "")
+      .replace(/[øØłŁæÆœŒßđĐðÐþÞı]/g, (c) => PLAIN[c])
       .normalize("NFKD")
       .replace(/[̀-ͯ]/g, "")
       .replace(/[‘’‚‛′]/g, "'")
@@ -313,6 +316,12 @@
     // name too, yet the book is not the work cited. Shown, labelled, never accepted on its own.
     if (inside && inBook(entry, cand)) return { level: "weak", by: "the book it is in", score };
     if (inside && authorOk && yearOk !== false) return { level: "strong", by: "title", score };
+    // A record whose title is the reference's whole title and then a subtitle the reference leaves out ("Isolation of
+    // mononuclear cells and granulocytes from human blood. Isolation of mononuclear cells by one centrifugation…"):
+    // the same work when its first author leads the reference and the printed year is its year.
+    const printedTitle = normalize(titleGuess(entry) || "");
+    const subtitled = printedTitle.split(" ").length >= 5 && t.startsWith(`${printedTitle} `) && t.length > printedTitle.length + 8;
+    if (subtitled && first && leadsWith(entry, first) && yearOk === true && !inBook(entry, cand)) return { level: "strong", by: "title, and its subtitle", score };
     // A conference or proceedings record that only matches the venue the reference names: never offered.
     if (EVENT.test(cand.title) && !EVENT.test(titleGuess(entry) || "")) return none("a conference, not a paper");
     // Close but not certain: offered to the reader, never accepted. The first author must lead the reference; a record
