@@ -9,6 +9,8 @@
   const { usageLine, PROBLEM, numbersText } = SFTexts;
   // The address OpenAlex gives for it (its API reference, and the page it shows automated visitors).
   const KEY_PAGE = "https://openalex.org/settings/api-key"; // asks to sign in or sign up first
+  // Keenable's free allowance for academic research, and where to apply for it.
+  const KEENABLE_PAGE = "https://keenable.ai/edu";
 
   function init(root) {
     if (root.dataset.sfReady) return;
@@ -35,6 +37,7 @@
       show(r.ok ? usageLine(r.usage) || "The key works." : PROBLEM[r.why] || PROBLEM.down);
     });
     $("sf-get-key").addEventListener("command", () => Zotero.launchURL(KEY_PAGE));
+    $("sf-keenable-get").addEventListener("command", () => Zotero.launchURL(KEENABLE_PAGE));
     $("sf-open-hub").addEventListener("command", () => sf()?.openWindow("found"));
 
     const resolver = Zotero.Prefs.get("openURL.resolver");

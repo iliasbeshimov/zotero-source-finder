@@ -50,6 +50,7 @@
       }
       if (item && !item.deleted) {
         const file = item.isRegularItem() ? await item.getBestAttachment() : null;
+        if (file && sf()?.actions.doubted(file)) return { group: "library", label: "In your library · its PDF may not be this work: check it", cls: "warn", item, file };
         if (file) return { group: "library", label: `In your library, with its ${file.attachmentContentType === "application/pdf" ? "PDF" : "file"}`, cls: "ok", item, file };
         return { group: "get", label: "In your library · no PDF yet", cls: "warn", item };
       }

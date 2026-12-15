@@ -1,7 +1,7 @@
 <!-- Source Finder's settings: Zotero Settings → Source Finder. Both optional; Source Finder works without them. -->
 <vbox id="sf-prefs" class="main-section">
 	<groupbox id="sf-intro">
-		<description>Source Finder works without anything on this page. Two of the services it searches give more to people who say who they are. Nothing here is sent anywhere else: your email goes only to Crossref, and your key only to OpenAlex.</description>
+		<description>Source Finder works without anything on this page. Two of the services it searches give more to people who say who they are. Nothing here is sent anywhere else: your email goes only to Crossref, your OpenAlex key only to OpenAlex, and your Keenable key only to Keenable.</description>
 	</groupbox>
 
 	<groupbox id="sf-hub">
@@ -36,6 +36,20 @@
 		<description id="sf-key-status"/>
 	</groupbox>
 
+	<groupbox id="sf-keenable">
+		<label><html:h2>Keenable: search the web as a last resort</html:h2></label>
+		<description>Off unless you turn it on. When no catalogue has a reference (a book, a report, an old or small journal's article), Source Finder can search the web for it with Keenable, then look up the DOI, ISBN or PubMed ID the pages it finds name, in Crossref, Open Library or Europe PMC. A web page only points the way: the record still has to match the reference.</description>
+		<description>The reference's text goes to Keenable, which keeps the searches it receives. Without a key, Keenable allows 1,000 searches an hour per network. A key gives you your own allowance: 100,000 a month, free for academic research.</description>
+		<checkbox id="sf-keenable-on" preference="extensions.source-finder.keenable" label="Search the web with Keenable when no catalogue has a reference"/>
+		<hbox>
+			<button id="sf-keenable-get" label="Get a free academic key at keenable.ai"/>
+		</hbox>
+		<hbox align="center">
+			<label value="Key (optional):" control="sf-keenable-key"/>
+			<html:input type="text" id="sf-keenable-key" preference="extensions.source-finder.keenableKey" spellcheck="false" autocomplete="off" style="flex: 1; font-family: monospace;"/>
+		</hbox>
+	</groupbox>
+
 	<groupbox id="sf-library">
 		<label><html:h2>Your library</html:h2></label>
 		<description>When there's no free copy, Library Lookup asks your library's link resolver whether you have access. It's the resolver chosen in Zotero's General settings, under Locate.</description>
@@ -58,6 +72,6 @@
 	</groupbox>
 
 	<groupbox id="sf-stored">
-		<description>Your email and key are kept in Zotero's settings on this computer. The key travels in a request header, never in a web address.</description>
+		<description>Your email and keys are kept in Zotero's settings on this computer. Each key travels in a request header, never in a web address.</description>
 	</groupbox>
 </vbox>

@@ -30,11 +30,19 @@
     }
   }
 
-  // The settings (Zotero Settings → Source Finder): an email for Crossref, a key for OpenAlex. Both optional.
-  const PREF = { email: "extensions.source-finder.contactEmail", key: "extensions.source-finder.openAlexKey" };
+  // The settings (Zotero Settings → Source Finder): an email for Crossref, a key for OpenAlex, Keenable's web search
+  // (off unless turned on) and a key for it. All optional.
+  const PREF = {
+    email: "extensions.source-finder.contactEmail",
+    key: "extensions.source-finder.openAlexKey",
+    keenable: "extensions.source-finder.keenable",
+    keenableKey: "extensions.source-finder.keenableKey",
+  };
   const prefs = () => ({
     mailto: String(Zotero.Prefs.get(PREF.email, true) || "").trim(),
     openAlexKey: String(Zotero.Prefs.get(PREF.key, true) || "").trim(),
+    keenable: Zotero.Prefs.get(PREF.keenable, true) === true,
+    keenableKey: String(Zotero.Prefs.get(PREF.keenableKey, true) || "").trim(),
   });
 
   function start({ id, version, rootURI }) {

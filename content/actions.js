@@ -23,6 +23,10 @@
 
   const BOOK = new Set(["book", "edited-book", "monograph", "reference-book"]);
 
+  // The tag on a PDF Source Finder saved whose first pages don't read as the work (pdfFits in match.js): kept, never
+  // removed, for the reader to check. It shows in Zotero's tag selector.
+  const DOUBT_TAG = "Source Finder: check this PDF";
+
   function createActions({ library, lookup, log }) {
     const freeCache = new Map();
     const watches = [];
@@ -134,6 +138,31 @@
         return null;
       }
     }
+
+    /**
+     * Whether a PDF Source Finder just saved reads as the work: its first two pages, from Zotero's own text extraction,
+     * hold the title, and it isn't much shorter than the item's page range. One that doesn't is tagged DOUBT_TAG.
+     * True when it is doubted; false when it fits or can't be told (a scan with no text layer).
+     */
+    async function doubtPDF(item, file) {
+      if (!file || !item || file.attachmentContentType !== "application/pdf") return false;
+      try {
+        const { text, totalPages } = (await Zotero.PDFWorker.getFullText(file.id, 2)) || {};
+        const pages = item.getField("pages") || "";
+        const { fits, why } = M.pdfFits({ text: text || "", totalPages: Number.isInteger(totalPages) ? totalPages : null }, { title: item.getField("title"), pages });
+        if (fits !== false) return false;
+        log(`PDF may not be the work (${why}): ${item.getField("title")}`);
+        file.addTag(DOUBT_TAG);
+        await file.saveTx();
+        return true;
+      } catch (e) {
+        log(`PDF check failed: ${e}`);
+        return false;
+      }
+    }
+
+    /** Whether a file carries the tag of a PDF Source Finder doubted. */
+    const doubted = (file) => !!file?.getTags?.().some((t) => t.tag === DOUBT_TAG);
 
     /** The item's best file (a PDF first), or null. */
     async function bestFile(itemID) {
@@ -285,8 +314,15 @@
             if (item) break;
           }
           if (!item) item = await fromMetadata(work, libraryID, collections);
+          // A record its publisher deposited without a title: Zotero's import writes "[No title found]". The title
+          // Source Finder matched the reference to (from Europe PMC, OpenAlex) goes in its place.
+          else if (M.placeholderTitle(item.getField("title")) && work.title && !M.placeholderTitle(work.title)) {
+            item.setField("title", work.title);
+            await item.saveTx();
+          }
         }
-        let file = await bestFile(item.id);
+        const had = await bestFile(item.id);
+        let file = had;
         if (!file && pdf) {
           try {
             file = (await Zotero.Attachments.addAvailableFile(item)) || null;
@@ -295,7 +331,10 @@
           }
         }
         if (!file && pdf) file = await arxivPDF(item, arxiv);
-        return { item, file };
+        // Only a PDF this add saved is checked (with a new item, or on one the reader had without a file): a file the
+        // reader already had is theirs.
+        const doubt = file && (created || !had) ? await doubtPDF(item, file) : doubted(file);
+        return { item, file, doubt };
       })();
       let got = await Promise.race([job, Zotero.Promise.delay(PDF_WAIT).then(() => null)]);
       let pending = false;
@@ -304,7 +343,7 @@
         library.invalidate();
         const hit = (await library.findWork(work, libraryID).catch(() => [])).find((r) => r.libraryID === libraryID);
         if (hit) {
-          got = { item: Zotero.Items.get(hit.id), file: null };
+          got = { item: Zotero.Items.get(hit.id), file: null, doubt: false };
           pending = true;
           job.then(
             () => library.invalidate(),
@@ -312,14 +351,14 @@
           );
         } else got = await job;
       }
-      const { item, file } = got;
+      const { item, file, doubt } = got;
       // The item is in the library by now: a failed link must not report the add as failed.
       const linked = await link(citing, item.id).catch((e) => {
         log(`linking failed: ${e}`);
         return false;
       });
       library.invalidate();
-      return { item, file, created, linked, pending };
+      return { item, file, created, linked, pending, doubt: !!doubt };
     }
 
     async function findPDF(itemID) {
@@ -331,7 +370,9 @@
       } catch (e) {
         log(`Find Full Text failed: ${e}`);
       }
-      return file || (await arxivPDF(item, library.recordOf(item).arxiv));
+      file = file || (await arxivPDF(item, library.recordOf(item).arxiv));
+      if (file) await doubtPDF(item, file);
+      return file;
     }
 
     function browserURL(work, entryText) {
@@ -380,7 +421,7 @@
       }
     }
 
-    return { freeCopy, bestFile, open, link, add, addAsWritten, findPDF, openInBrowser, onItemsAdded, browserURL, publisherURL, libraryURL, catalogueURL, openLibraryURL };
+    return { freeCopy, bestFile, open, link, add, addAsWritten, findPDF, doubted, openInBrowser, onItemsAdded, browserURL, publisherURL, libraryURL, catalogueURL, openLibraryURL };
   }
 
   root.SFActions = { createActions };

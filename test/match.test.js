@@ -492,3 +492,90 @@ test("letters with no accent to take off are spelt out, not lost: Bøyum is Boyu
   assert.equal(M.normalize("Bøyum, Łukasz; Straße"), "boyum lukasz strasse");
   assert.equal(M.judge("Boyum A. Isolation of mononuclear cells and granulocytes from human blood. 1968.", { title: "Isolation of mononuclear cells and granulocytes from human blood", authors: [{ family: "Bøyum" }], year: 1968 }, {}).level, "strong");
 });
+
+// ---------- books, reviews of them, short titles (cases from the comparison runs, 2026-12)
+
+const CELLULAR = "14. Gibson, L.; Ashby, M. Cellular Solids: Structure and Properties, 2nd ed.; Cambridge University Press: Cambridge, UK, 1999.";
+const FOAMS = "15. Ashby, M.F.; Evans, A.G.; Fleck, N.A.; Gibson, L.J.; Hutchinson, J.W.; Wadley, H.N.G. Metal Foams: A Design Guide; Butterworth-Heinemann: Oxford, UK, 2000.";
+const CULLITY = "29. Cullity, B.D. Elements of X-ray Diffraction, 2nd ed.; Addison-Wesley Publishing Company: Reading, MA, USA, 1978; pp. 99–106, 128.";
+
+test("a book: its record in another printing a year or three off is it; a journal article with its title (a review) never is", () => {
+  const book = { doi: "10.1017/cbo9781139878326", title: "Cellular Solids: Structure and Properties", authors: [{ family: "Gibson" }, { family: "Ashby" }], year: 1997, type: "book" };
+  assert.equal(M.judge(CELLULAR, book).level, "strong");
+  assert.notEqual(M.judge(CELLULAR, { ...book, year: 1988 }).level, "strong", "another edition, years before");
+  assert.notEqual(M.judge(CELLULAR, { ...book, authors: [{ family: "Roe" }] }).level, "strong");
+  // Reviews of the books: Materials Science and Engineering A 1990, Materials & Design 2002, J Eng Mater Technol 2001,
+  // Am J Phys 1957. Shown at most, never added on their own.
+  for (const [entry, review] of [
+    [CELLULAR, { doi: "10.1016/0921-5093(90)90295-e", title: "Cellular solids: Structure and properties", authors: [], year: 1990, type: "journal-article" }],
+    [FOAMS, { doi: "10.1016/s0261-3069(01)00049-8", title: "Metal foams: a design guide", authors: [{ family: "Ashby" }], year: 2002, type: "journal-article" }],
+    [FOAMS, { doi: "10.1115/1.1421119", title: "<i>Metal Foams: A Design Guide</i>", authors: [{ family: "Ashby" }], year: 2001, type: "journal-article" }],
+    [CULLITY, { doi: "10.1119/1.1934486", title: "Elements of X-Ray Diffraction", authors: [], year: 1957, type: "journal-article" }],
+  ])
+    assert.notEqual(M.judge(entry, review).level, "strong", review.doi);
+});
+
+test("a book at Open Library: the edition a reference cites, by the years of all its editions", () => {
+  const ol = { title: "Elements of X-ray diffraction", authors: [{ family: "Cullity", given: "B. D." }], year: 1956, years: [1956, 1978, 2001], type: "book", source: "Open Library" };
+  assert.equal(M.judge(CULLITY, ol).level, "strong");
+  assert.notEqual(M.judge(CULLITY, { ...ol, years: [1956, 2001] }).level, "strong");
+});
+
+test("a short title: the very title the reference gives, by its leading author, in its year", () => {
+  const simpson = "33. Simpson EH. Measurement of diversity. Nat. (1949) 163:688–8. https://www. nature.com/articles/163688a0.";
+  const rec = { doi: "10.1038/163688a0", title: "Measurement of Diversity", authors: [{ family: "SIMPSON", given: "E. H." }], year: 1949, type: "journal-article" };
+  assert.equal(M.judge(simpson, rec).level, "strong");
+  assert.notEqual(M.judge(simpson, { ...rec, year: 1960 }).level, "strong");
+  assert.notEqual(M.judge(simpson, { ...rec, authors: [{ family: "Roe" }] }).level, "strong");
+  const thomas = "Thomas, R., and d’Ari, R. (1990). Biological Feedback. Boca Raton, FL: CRC Press.";
+  const book = { title: "Biological feedback", authors: [{ family: "Thomas", given: "René" }], year: 1990, type: "book", source: "Open Library" };
+  assert.equal(M.judge(thomas, book).level, "strong");
+  assert.notEqual(M.judge(thomas, { ...book, year: 2024, doi: "10.1201/9781003574842", source: "Crossref" }).level, "strong", "a 2024 reissue");
+  // A short title shared with a famous article is not that article: Goodfellow's book is not LeCun's paper.
+  const goodfellow = "Goodfellow, I., Bengio, Y., & Courville, A. (2016). Deep learning. Cambridge, MA: MIT Press.";
+  assert.notEqual(M.judge(goodfellow, { doi: "10.1038/nature14539", title: "Deep learning", authors: [{ family: "LeCun" }], year: 2015, type: "journal-article" }).level, "strong");
+});
+
+test("a reference to a whole book: a publisher or an edition, and no volume, issue or journal", () => {
+  assert.equal(M.readsLikeBook(CULLITY), true);
+  assert.equal(M.readsLikeBook("Moffat AC, Osselton MD, Widdop B. Clarke’s analysis of drugs and poisons. 4th ed. London: Pharmaceutical Press; 2011. p. 1530."), true);
+  assert.equal(M.readsLikeBook("Hladova M. Review of spectrophotometric methods. Res Pap Fac Mater Sci Technol Slovak Univ Technol. 2019 Jun 1;27(44):105-20."), false);
+  assert.equal(M.readsLikeBook("Roe B. A chapter. In: Doe J, editor. The Big Book. Springer; 2010. p. 1-20."), false);
+});
+
+test("a licence or copyright line is not a reference", () => {
+  assert.equal(M.notAReference("Copyright © 2019 Sheikh, Ahmad, Magnin and Roux. This is an open-access article distributed under the terms of the Creative Commons Attribution License (CC BY)."), true);
+  assert.equal(M.notAReference("Thomas, R. (2013). Kinetic logic: a Boolean approach to the analysis of complex regulatory systems."), false);
+});
+
+test("a title that says there is none", () => {
+  for (const t of ["[No title found]", "", "  ", "Untitled", "[untitled]"]) assert.equal(M.placeholderTitle(t), true, t);
+  assert.equal(M.placeholderTitle("Deep vein thrombosis: validation of a patient-reported leg symptom index"), false);
+});
+
+test("identifiers on a web page: DOIs (not the link markup after them), ISBNs with a valid check digit, PubMed IDs", () => {
+  assert.deepEqual(M.idsOnPage({ url: "https://shop.elsevier.com/books/metal-foams-a-design-guide/ashby/978-0-7506-7219-1" }).isbns, ["9780750672191"]);
+  assert.deepEqual(M.idsOnPage({ url: "https://amazon.com/Cellular-Solids/dp/0521499119" }).isbns, ["0521499119"]);
+  assert.deepEqual(M.idsOnPage({ url: "https://example.com/item/0521499118" }).isbns, [], "a wrong check digit");
+  assert.deepEqual(M.idsOnPage({ url: "https://pubmed.ncbi.nlm.nih.gov/916332" }).pmids, ["916332"]);
+  assert.deepEqual(M.idsOnPage({ url: "https://x.org/p", snippet: "see 10.1016/j.tcs.2018.02.003](https://doi.org/10.1016/j.tcs.2018.02.003)" }).dois, ["10.1016/j.tcs.2018.02.003"]);
+  assert.deepEqual(M.idsOnPage({ url: "https://link.springer.com/chapter/10.1007/978-1-59259-778-9_3" }).dois, ["10.1007/978-1-59259-778-9_3"]);
+});
+
+test("a PDF that reads as its work: the title on its first pages (or 80% of its words), and not a fraction of its pages", () => {
+  const page = (s) => `${s} ${"Lorem ipsum dolor sit amet, results and discussion of the measurements. ".repeat(6)}`;
+  const title = "Antioxidants reduce cone cell death in a model of retinitis pigmentosa";
+  assert.equal(M.pdfFits({ text: page(`Antioxidants reduce cone cell death in a model of retinitis pigmentosa. Komeima K, Rogers BS`) }, { title }).fits, true);
+  // Unpaywall's link for it served a guideline on meningococcal disease.
+  assert.deepEqual(M.pdfFits({ text: page("EPIDEMIOLOGIC REPORT Guidelines for controlling meningococcal disease in Canada") }, { title }), { fits: false, why: "title" });
+  // A text layer that garbles a word or two: most of the title's words are enough.
+  assert.equal(M.pdfFits({ text: page("Retnla (Relm /Fizz1) Supp resses Helminth-Induced Th2-Type Immunity Pesce JT") }, { title: "Retnla (Relmα/Fizz1) Suppresses Helminth-Induced Th2-Type Immunity" }).fits, true);
+  // A one-page appendix of a twelve-page article, its footer citing the article.
+  const ferries = "Primary Dysmenorrhea: Diagnosis and Therapy";
+  assert.deepEqual(M.pdfFits({ text: page("Appendix 1. Oral contraceptive pills ... Ferries-Rowe E. Primary Dysmenorrhea: Diagnosis and Therapy."), totalPages: 1 }, { title: ferries, pages: "1047-1058" }), { fits: false, why: "short" });
+  // No text layer (a scan), or no title to look for: can't tell, so nothing is said.
+  assert.equal(M.pdfFits({ text: "   " }, { title }).fits, null);
+  assert.equal(M.pdfFits({ text: page("anything") }, { title: "[No title found]" }).fits, null);
+  assert.equal(M.pageSpan("1047–58"), 12);
+  assert.equal(M.pageSpan("e0239613"), null);
+});

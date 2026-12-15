@@ -11,6 +11,9 @@
 //  - Semantic Scholar: without a key, one pool for everyone without one; often busy.
 //  - Open Library: 1 request a second. arXiv: one request every 3 seconds, one at a time.
 //  - Europe PMC (PubMed and more, life sciences): no key, no published limit; paced to about 6 a second.
+//  - Keenable (web search, only when the reader turns it on in the settings): without a key 1,000 searches an hour
+//    per network, with one 10 a second; asked last, for a reference no catalogue had, and only for the identifiers
+//    (DOI, ISBN, PubMed ID) the pages it finds name. It keeps the searches it is sent.
 // A citing paper with a DOI often has its reference list deposited with Crossref by its publisher, each entry with
 // the DOI the publisher matched to it: one free request per paper, and the DOIs it gives are checked like printed ones.
 // A service that refuses is skipped for a while, not waited for, and the result names it: a refusal is never
@@ -29,9 +32,10 @@
   const OPEN_LIBRARY = "https://openlibrary.org";
   const ARXIV = "https://export.arxiv.org/api/query";
   const EUROPE_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search";
+  const KEENABLE = "https://api.keenable.ai/v1/search";
   const CROSSREF_SELECT = "DOI,title,subtitle,author,editor,issued,type,container-title,ISBN";
   const S2_FIELDS = "title,year,authors,externalIds,venue,journal,publicationTypes";
-  const OPEN_LIBRARY_FIELDS = "key,title,subtitle,author_name,first_publish_year,isbn,publisher,ebook_access";
+  const OPEN_LIBRARY_FIELDS = "key,title,subtitle,author_name,first_publish_year,publish_year,isbn,publisher,ebook_access";
   const SEARCH_CHARS = 400;
   // A free OpenAlex record, for checking a key and reading the day's allowance without spending any of it.
   const OPENALEX_PROBE = "/works/W2741809807";
@@ -174,6 +178,8 @@
       title: d.subtitle ? `${d.title}: ${d.subtitle}` : d.title,
       authors: (d.author_name || []).map(person).filter(Boolean),
       year: d.first_publish_year || null,
+      // Every edition's year: a reference cites the edition it read.
+      years: [...new Set((d.publish_year || []).filter(Number.isInteger))].sort((a, b) => a - b),
       type: "book",
       container: (d.publisher && d.publisher[0]) || "",
       isbn: isbns.find((i) => /^97[89]\d{10}$/.test(i)) || isbns[0] || null,
@@ -202,7 +208,8 @@
   // Where a reference reads like a journal article or a chapter, not a whole book: a volume and issue, page
   // numbers, a journal or a conference.
   const NOT_A_BOOK = /\b\d+\s*\(\s*[\d–-]+\s*\)|\bvol(?:ume)?\.?\s*\d|\bpp?\.\s*\d|[;:]\s*\d+\s*[-–]\s*\d+|\b(?:journal|proceedings|conference|transactions|letters|arxiv|preprint|in:)/i;
-  const bookLike = (text) => !NOT_A_BOOK.test(text) && !M.doiReadings(text).length;
+  // Or names a publisher or an edition, though it cites pages ("Addison-Wesley: Reading, MA, 1978; pp. 99–106").
+  const bookLike = (text) => !M.doiReadings(text).length && (!NOT_A_BOOK.test(text) || M.readsLikeBook(text));
 
   /** The reference's first author's surname, when it leads the way author lists write it ("Kuhn, T.", "Kuhn TS"). */
   const leadSurname = (text) => /^\s*([\p{Lu}][\p{L}'’-]+)(?:,|\s+[\p{Lu}]{1,3}\b)/u.exec(M.stripLabel(text))?.[1] || null;
@@ -218,7 +225,7 @@
    */
   function createLookup(opts) {
     const request = opts.request;
-    const prefs = opts.prefs || (() => ({ mailto: opts.mailto || "", openAlexKey: opts.openAlexKey || "" }));
+    const prefs = opts.prefs || (() => ({ mailto: opts.mailto || "", openAlexKey: opts.openAlexKey || "", keenable: !!opts.keenable, keenableKey: opts.keenableKey || "" }));
     const mailto = () => String(prefs().mailto || "").trim();
     const wait = opts.delay || ((ms) => new Promise((r) => setTimeout(r, ms)));
     const log = opts.log || (() => {});
@@ -258,6 +265,7 @@
     const openLibraryQueue = paced(() => 1050);
     const arxivQueue = paced(() => 3100);
     const europePMCQueue = paced(() => 160);
+    const keenableQueue = paced(() => 1100);
 
     // One Crossref request at a time, everywhere in this Zotero, spaced to Crossref's limits for its kind.
     let crossrefChain = Promise.resolve();
@@ -591,6 +599,56 @@
       return r && r.status === 200 ? ((r.json && r.json.docs) || []).map(fromOpenLibrary).filter(Boolean) : [];
     }
 
+    /** A book by its ISBN at Open Library: the work, with that ISBN (the edition the page named). */
+    async function openLibraryByISBN(isbn, notes, checked) {
+      const url = `${OPEN_LIBRARY}/search.json?isbn=${encodeURIComponent(isbn)}&limit=1&fields=${OPEN_LIBRARY_FIELDS}`;
+      const r = await bestEffort("Open Library", openLibraryQueue, url, notes, checked);
+      return r && r.status === 200 ? ((r.json && r.json.docs) || []).map(fromOpenLibrary).filter(Boolean).map((w) => ({ ...w, isbn })) : [];
+    }
+
+    /**
+     * Keenable's web search for a reference no catalogue had, when the reader turned it on: the pages it finds, as
+     * { url, title, snippet }. With the reader's key when there is one (in a header), else Keenable's keyless search
+     * (an app names itself there). Null when it refuses or doesn't answer.
+     */
+    async function keenableSearch(query, notes, checked) {
+      const held = refusing("Keenable", "all");
+      if (held) {
+        notes.set("Keenable", held.why);
+        return null;
+      }
+      const key = String(prefs().keenableKey || "").trim();
+      const url = key ? KEENABLE : `${KEENABLE}/public`;
+      const headers = { "Content-Type": "application/json", Accept: "application/json", ...(key ? { "X-API-Key": key } : { "X-Keenable-Title": "Source Finder for Zotero" }) };
+      const r = await keenableQueue(() => request(url, { method: "POST", headers, body: JSON.stringify({ query: query.slice(0, 300), max_results: 8 }) }));
+      log(`${r.status} ${url}`);
+      if (r.status === 200) {
+        checked.add("Keenable");
+        return ((r.json && r.json.results) || []).map((x) => ({ url: x.url || "", title: x.title || "", snippet: x.snippet || "" }));
+      }
+      if (r.status === 429 || r.status === 402) {
+        // Its allowance for the hour (no key) or the month (a key) used up: skipped for a while.
+        const after = Number(header(r, "retry-after")) || 0;
+        refusals.set("Keenable", { why: r.status === 402 ? "daily" : "busy", until: now() + Math.max(after, r.status === 402 ? 3600 : 600) * 1000, scope: "all" });
+        notes.set("Keenable", r.status === 402 ? "daily" : "busy");
+        return null;
+      }
+      fail(notes, "Keenable", r);
+      return null;
+    }
+
+    /** The identifiers the pages Keenable finds for a reference name, in their order: at most a few of each. */
+    async function webLeads(text, notes, checked) {
+      const query = M.stripLabel(text).replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").trim();
+      const pages = await keenableSearch(query, notes, checked);
+      const out = { dois: [], isbns: [], pmids: [], pmcids: [] };
+      for (const page of pages || []) {
+        const ids = M.idsOnPage(page);
+        for (const k of Object.keys(out)) for (const v of ids[k]) if (!out[k].includes(v)) out[k].push(v);
+      }
+      return { dois: out.dois.slice(0, 3), isbns: out.isbns.slice(0, 2), pmids: out.pmids.slice(0, 2), pmcids: out.pmcids.slice(0, 1) };
+    }
+
     // A service that answered one request and refused another (OpenAlex: a free DOI lookup, then a search turned
     // away) counts as skipped, not checked.
     const report = (notes, checked) => ({
@@ -713,6 +771,34 @@
         step("Open Library");
         pool.push(...(await openLibrarySearch(text, title, notes, checked)));
       }
+      // 8. Last, when the reader turned it on: the web, through Keenable. Only the identifiers the pages it finds name
+      //    are taken (a DOI, an ISBN, a PubMed ID), and each record is fetched from its catalogue and judged like any
+      //    search hit: a web page is a lead, never evidence.
+      if (!strong() && prefs().keenable) {
+        step("Keenable");
+        const leads = await webLeads(text, notes, checked);
+        for (const doi of leads.dois) {
+          if (strong()) break;
+          step("Crossref");
+          const c = (await crossrefByDOI(doi, notes, checked)) || (await openAlexByDOI(doi, notes, checked));
+          if (c) pool.push(c);
+        }
+        for (const isbn of leads.isbns) {
+          if (strong()) break;
+          step("Open Library");
+          pool.push(...(await openLibraryByISBN(isbn, notes, checked)));
+        }
+        for (const pmid of leads.pmids) {
+          if (strong()) break;
+          step("Europe PMC");
+          pool.push(...(await europePMCByPMID(pmid, notes, checked)));
+        }
+        for (const pmcid of leads.pmcids) {
+          if (strong()) break;
+          step("Europe PMC");
+          pool.push(...((await europePMC(`PMCID:${pmcid}`, 1, notes, checked)) || []));
+        }
+      }
 
       const extra = report(notes, checked);
       const ranked = best();
@@ -803,6 +889,7 @@
         refusals: [...refusals].filter(([, s]) => s.until > t).map(([service, s]) => ({ service, why: s.why, until: s.until })),
         hasEmail: !!mailto(),
         hasKey: !!key,
+        keenable: !!prefs().keenable,
       };
     }
 

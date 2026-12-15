@@ -21,14 +21,14 @@ function fakeNet(answer, settings = {}) {
   const calls = [];
   const logged = [];
   const lookup = createLookup({
-    prefs: () => ({ mailto: settings.mailto || "", openAlexKey: settings.key || "" }),
+    prefs: () => ({ mailto: settings.mailto || "", openAlexKey: settings.key || "", keenable: !!settings.keenable, keenableKey: settings.keenableKey || "" }),
     now: () => t,
     log: (m) => logged.push(m),
     delay: async (ms) => {
       t += ms;
     },
     request: async (url, options = {}) => {
-      calls.push({ url, at: t, headers: options.headers || {} });
+      calls.push({ url, at: t, headers: options.headers || {}, body: options.body ?? null, method: options.method || "GET" });
       t += 100;
       const r = (await answer(url, options)) || { status: 200, json: {} };
       const headers = Object.fromEntries(Object.entries(r.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
@@ -386,4 +386,69 @@ test("a reference whose list entry has no DOI: searched by the list's title too,
   assert.equal(r.status, "found");
   assert.equal(r.work.pmid, "27281838");
   assert.ok(asked.some((q) => q.includes("ofovarian")), "the printed title first");
+});
+
+// ---------- Keenable, the web as a last resort (off unless turned on)
+
+const BOOK_REF = "29. Cullity, B.D. Elements of X-ray Diffraction, 2nd ed.; Addison-Wesley Publishing Company: Reading, MA, USA, 1978; pp. 99–106, 128.";
+const keenable = (url) => url.startsWith("https://api.keenable.ai/");
+const openLibrary = (url) => url.startsWith("https://openlibrary.org/");
+// The web knows the book by its ISBN (a library catalogue's page); Open Library's search by title finds nothing.
+const webNet = (url) =>
+  keenable(url)
+    ? { status: 200, json: { results: [{ url: "https://catalog.example.edu/record/1", title: "Elements of x-ray diffraction / B. D. Cullity", snippet: "ISBN 0-201-01174-3. Addison-Wesley, 1978." }] } }
+    : openLibrary(url) && url.includes("isbn=0201011743")
+      ? { status: 200, json: { docs: [{ key: "/works/OL1W", title: "Elements of X-ray diffraction", author_name: ["B. D. Cullity"], first_publish_year: 1956, publish_year: [1956, 1978, 2001], isbn: ["9780201011746"] }] } }
+      : nothing(url);
+
+test("Keenable is never asked unless the reader turned it on", async () => {
+  const { lookup, calls } = fakeNet(webNet);
+  const r = await lookup.resolve(BOOK_REF);
+  assert.notEqual(r.status, "found");
+  assert.equal(calls.filter((c) => keenable(c.url)).length, 0);
+});
+
+test("turned on: an ISBN the web names leads to the book's record, judged like any other (its 1978 edition)", async () => {
+  const { lookup, calls } = fakeNet(webNet, { keenable: true });
+  const r = await lookup.resolve(BOOK_REF);
+  assert.equal(r.status, "found");
+  assert.equal(r.work.source, "Open Library");
+  assert.equal(r.work.isbn, "0201011743", "the edition the page named");
+  const k = calls.find((c) => keenable(c.url));
+  assert.equal(k.method, "POST");
+  assert.equal(k.url, "https://api.keenable.ai/v1/search/public", "keyless without a key");
+  assert.equal(k.headers["X-Keenable-Title"], "Source Finder for Zotero");
+  assert.ok(!JSON.parse(k.body).query.includes("http"), "no web addresses in the search");
+});
+
+test("with a key: Keenable's own search, the key in a header", async () => {
+  const { calls, lookup } = fakeNet(webNet, { keenable: true, keenableKey: "kn-test" });
+  await lookup.resolve(BOOK_REF);
+  const k = calls.find((c) => keenable(c.url));
+  assert.equal(k.url, "https://api.keenable.ai/v1/search");
+  assert.equal(k.headers["X-API-Key"], "kn-test");
+  assert.ok(!k.url.includes("kn-test"));
+});
+
+test("a page's identifier is only a lead: a record that doesn't fit the reference is not taken", async () => {
+  const wrong = (url) =>
+    openLibrary(url) && url.includes("isbn=")
+      ? { status: 200, json: { docs: [{ key: "/works/OL2W", title: "Modern X-ray Diffraction", author_name: ["Jane Roe"], first_publish_year: 2010, isbn: ["9780201011746"] }] } }
+      : webNet(url);
+  const { lookup } = fakeNet(wrong, { keenable: true });
+  const r = await lookup.resolve(BOOK_REF);
+  assert.notEqual(r.status, "found");
+});
+
+test("Keenable's hour used up: skipped and named, never 'not found' for that reason alone", async () => {
+  const { lookup, calls } = fakeNet((url) => (keenable(url) ? { status: 429, headers: { "Retry-After": "120" } } : nothing(url)), { keenable: true });
+  const r = await lookup.resolve(BOOK_REF);
+  assert.ok(r.skipped.some((k) => k.service === "Keenable" && k.why === "busy"));
+  await lookup.resolve(BOOK_REF);
+  assert.equal(calls.filter((c) => keenable(c.url)).length, 1, "not asked again while it refuses");
+});
+
+test("Open Library: every edition's year, so a reference citing its 2nd edition fits", () => {
+  const w = fromOpenLibrary({ key: "/works/OL1W", title: "Elements of X-ray diffraction", author_name: ["B. D. Cullity"], first_publish_year: 1956, publish_year: [2001, 1956, 1978, 1978] });
+  assert.deepEqual(w.years, [1956, 1978, 2001]);
 });

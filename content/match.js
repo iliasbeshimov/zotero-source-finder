@@ -262,6 +262,19 @@
 
   const BOOK_TYPES = new Set(["book", "edited-book", "monograph", "reference-book", "book-set", "book-series"]);
 
+  // What a reference to a whole book prints: a publisher ("Cambridge University Press", "McGraw-Hill") or an edition
+  // ("2nd ed."). It may cite pages of it ("pp. 99–106") and still be a book.
+  const PUBLISHER =
+    /\b(?:press|publish(?:ers?|ing)|verlag|books)\b|\b\d+(?:st|nd|rd|th)\s+ed(?:ition|n)?\b|\b(?:mcgraw[- ]hill|wiley|elsevier|springer|crc|addison[- ]wesley|prentice[- ]hall|butterworth|heinemann|routledge|taylor\s*&\s*francis)\b/i;
+  // What an article or a chapter prints: a volume and issue, a volume and its pages, a journal, a proceedings, "In:".
+  const NOT_WHOLE_BOOK = /\b\d+\s*\(\s*[\d–-]+\s*\)|\bvol(?:ume)?\.?\s*\d|\b\d+\s*:\s*\d+\s*[-–]\s*\d+|\b(?:journal|proceedings|conference|transactions|letters|arxiv|preprint)\b|(?:^|[\s.,;])in:|\bIn\s+(?:\p{Lu}\p{L}*,|\p{Lu}\.)/iu;
+  /** Whether a reference cites a whole book: it names a publisher or an edition, and nothing of an article or a chapter. */
+  function readsLikeBook(text) {
+    const s = stripLabel(text);
+    return PUBLISHER.test(s) && !NOT_WHOLE_BOOK.test(s);
+  }
+  const ARTICLE_TYPES = new Set(["journal-article", "article"]);
+
   /** Whether the record is the book that holds the chapter the reference cites. */
   function inBook(entry, cand) {
     const s = fold(entry);
@@ -295,7 +308,9 @@
     const first = leads[0];
     const authorOk = leads.some((n) => hasName(e, n));
     const years = yearsIn(entry);
-    const yearOk = !cand.year || !years.length ? null : years.some((y) => Math.abs(y - cand.year) <= 1);
+    // A book's record may know the year of every edition (Open Library's): the year printed is fine if any edition has it.
+    const candYears = [...new Set([cand.year, ...(cand.years || [])].filter(Number.isInteger))];
+    const yearOk = !candYears.length || !years.length ? null : years.some((y) => candYears.some((c) => Math.abs(y - c) <= 1));
     const containerOk = !!cand.container && normalize(cand.container).length >= 4 && ` ${e} `.includes(` ${normalize(cand.container)} `);
     const doi = String(cand.doi || "").toLowerCase();
     const pmidEq = !!cand.pmid && !!hints?.pmids?.includes(String(cand.pmid));
@@ -316,13 +331,27 @@
     // A chapter cited "In: Roe B, editor. The Big Book…": the book's title is inside the reference and its editor's
     // name too, yet the book is not the work cited. Shown, labelled, never accepted on its own.
     if (inside && inBook(entry, cand)) return { level: "weak", by: "the book it is in", score };
+    // A reference to a book, and a journal article with its title: a review of the book, most often ("Cellular Solids:
+    // Structure and Properties", reviewed in Materials Science and Engineering in 1990). Shown, never accepted on its own.
+    const book = readsLikeBook(entry);
+    if (inside && book && ARTICLE_TYPES.has(cand.type)) return { level: "weak", by: "an article with the book's title", score };
     if (inside && authorOk && yearOk !== false) return { level: "strong", by: "title", score };
+    // The book cited, in a printing a year or three from the one the reference names (Cambridge's record of the 1997
+    // edition, cited as its 1999 reprint): its whole title, its first author leading the reference.
+    const bookRecord = BOOK_TYPES.has(cand.type) || cand.source === "Open Library";
+    const near = years.length && candYears.length && years.some((y) => candYears.some((c) => Math.abs(y - c) <= 3));
+    if (inside && book && bookRecord && first && leadsWith(entry, first) && near) return { level: "strong", by: "title, another printing", score };
     // A record whose title is the reference's whole title and then a subtitle the reference leaves out ("Isolation of
     // mononuclear cells and granulocytes from human blood. Isolation of mononuclear cells by one centrifugation…"):
     // the same work when its first author leads the reference and the printed year is its year.
     const printedTitle = normalize(titleGuess(entry) || "");
     const subtitled = printedTitle.split(" ").length >= 5 && t.startsWith(`${printedTitle} `) && t.length > printedTitle.length + 8;
     if (subtitled && first && leadsWith(entry, first) && yearOk === true && !inBook(entry, cand)) return { level: "strong", by: "title, and its subtitle", score };
+    // A short title ("Measurement of Diversity", "Biological Feedback"), too short to count as inside the reference: the
+    // very title the reference gives, by the author it leads with, in the year it prints.
+    const shortExact = !long && t.split(" ").length >= 2 && printedTitle === t;
+    if (shortExact && first && leadsWith(entry, first) && yearOk === true && !inBook(entry, cand) && !(book && ARTICLE_TYPES.has(cand.type)))
+      return { level: "strong", by: "title, author and year", score };
     // A conference or proceedings record that only matches the venue the reference names: never offered.
     if (EVENT.test(cand.title) && !EVENT.test(titleGuess(entry) || "")) return none("a conference, not a paper");
     // Close but not certain: offered to the reader, never accepted. The first author must lead the reference; a record
@@ -652,6 +681,95 @@
     return { title, authors, year, container, volume: dep?.volume || null, pages: dep?.["first-page"] || null, isbn, url, type, text: plain };
   }
 
+  // ---------- what is not a reference, and records that came back without a title
+
+  // An article's licence or copyright line, which a PDF's reference list can run into ("Copyright © 2019 Sheikh, …
+  // This is an open-access article distributed under the terms of the Creative Commons Attribution License").
+  const BOILERPLATE = /^\s*(?:copyright\b|©)|\b(?:open[- ]access article distributed under|creative commons attribution|this (?:article|work) is licensed under|all rights reserved)\b/i;
+  /** Whether a "reference" is a licence or copyright line, not a work. */
+  const notAReference = (text) => BOILERPLATE.test(stripLabel(text));
+
+  /** A title that says there is none ("[No title found]", which Zotero's DOI import writes when Crossref has no title). */
+  const placeholderTitle = (t) => /^\s*(?:\[\s*no title(?: found)?\s*\]|no title(?: found)?|\[?untitled\]?)?\s*$/i.test(String(t ?? ""));
+
+  // ---------- identifiers on a web page
+
+  /** Whether an ISBN (10 or 13 digits, hyphens dropped) has a valid check digit. */
+  function isbnValid(isbn) {
+    const s = String(isbn || "").replace(/[-\s]/g, "").toUpperCase();
+    if (/^\d{13}$/.test(s)) {
+      if (!/^97[89]/.test(s)) return false;
+      const sum = [...s].reduce((a, c, i) => a + Number(c) * (i % 2 ? 3 : 1), 0);
+      return sum % 10 === 0;
+    }
+    if (/^\d{9}[\dX]$/.test(s)) {
+      const sum = [...s].reduce((a, c, i) => a + (c === "X" ? 10 : Number(c)) * (10 - i), 0);
+      return sum % 11 === 0;
+    }
+    return false;
+  }
+
+  /**
+   * The identifiers a web page names in its address, title or snippet (a search result): DOIs, ISBNs with a valid check
+   * digit, PubMed and PubMed Central IDs, an arXiv number. Each is only a lead: its record is fetched and judged.
+   */
+  function idsOnPage({ url = "", title = "", snippet = "" } = {}) {
+    let u = String(url || "");
+    try {
+      u = decodeURIComponent(u);
+    } catch {}
+    const text = `${u} ${title || ""} ${snippet || ""}`;
+    const dois = [];
+    for (const m of text.matchAll(/\b10\.\d{4,9}\/[^\s"<>?#\])]+/gi)) {
+      let d = trimDOI(m[0]);
+      while (PAGE_WORD.test(d)) d = d.replace(PAGE_WORD, "");
+      if (/^10\.\d{4,9}\/\S{2,}$/.test(d) && !dois.includes(d)) dois.push(d);
+    }
+    const isbns = [];
+    for (const m of text.matchAll(/(?<![\d-])(?:97[89][\d-]{10,14}|\d[\d-]{8,11}[\dXx])(?![\d-])/g)) {
+      const s = m[0].replace(/-/g, "").toUpperCase();
+      if ((s.length === 10 || s.length === 13) && isbnValid(s) && !isbns.includes(s)) isbns.push(s);
+    }
+    const pmids = [...u.matchAll(/(?:pubmed\.ncbi\.nlm\.nih\.gov\/|ncbi\.nlm\.nih\.gov\/pubmed\/|europepmc\.org\/(?:article|abstract)\/MED\/)(\d{1,9})\b/gi)].map((m) => m[1]);
+    const pmcids = [...u.matchAll(/\b(PMC\d{4,9})\b/gi)].map((m) => m[1].toUpperCase());
+    const arxiv = /arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/i.exec(u)?.[1] || null;
+    return { dois, isbns, pmids: [...new Set(pmids)], pmcids: [...new Set(pmcids)], arxiv };
+  }
+
+  // ---------- is a downloaded PDF the work?
+
+  /** The number of pages a record's page range spans ("1047-1058", "1047–58", "e123–e130"), or null. */
+  function pageSpan(pages) {
+    const m = /^\s*[A-Za-z]{0,2}(\d{1,6})\s*[-–]\s*[A-Za-z]{0,2}(\d{1,6})\s*$/.exec(String(pages || ""));
+    if (!m) return null;
+    const a = Number(m[1]);
+    let b = Number(m[2]);
+    // "1047–58": the last digits of the last page.
+    if (b < a && m[2].length < m[1].length) b = Number(m[1].slice(0, m[1].length - m[2].length) + m[2]);
+    return b >= a ? b - a + 1 : null;
+  }
+
+  /**
+   * Whether the text of a PDF's first pages is the work it was saved for: its title there (the part before a colon,
+   * when that is long enough to tell, or 80% of its key words, since a PDF's text layer garbles some), and a file
+   * not much shorter than the record's page range (a one-page appendix of a twelve-page article).
+   * @returns {{fits: boolean|null, why?: string}} null: can't tell (no text layer, no title)
+   */
+  function pdfFits({ text = "", totalPages = null } = {}, { title = "", pages = null } = {}) {
+    const body = normalize(text);
+    if (body.length < 200 || placeholderTitle(title) || keyWords(title).length < 2) return { fits: null };
+    const head = String(title).split(/[:?]\s/)[0];
+    const key = normalize(head).length >= 15 ? head : title;
+    const squashed = body.replace(/ /g, "");
+    const words = new Set(body.split(" "));
+    const kw = keyWords(title);
+    const share = kw.filter((w) => words.has(w) || (w.length >= 5 && squashed.includes(w))).length / kw.length;
+    if (!(squash(key).length >= 10 && squashed.includes(squash(key))) && share < 0.8) return { fits: false, why: "title" };
+    const span = pageSpan(pages);
+    if (span && span >= 4 && Number.isInteger(totalPages) && totalPages > 0 && totalPages < span / 2) return { fits: false, why: "short" };
+    return { fits: true };
+  }
+
   /** The share of b's key words that a also has. */
   function keyShare(a, b) {
     const aw = new Set(normalize(stripLabel(a)).split(" "));
@@ -660,6 +778,13 @@
   }
 
   const api = {
+    readsLikeBook,
+    notAReference,
+    placeholderTitle,
+    isbnValid,
+    idsOnPage,
+    pageSpan,
+    pdfFits,
     idsOfLinks,
     depositedExtras,
     depositedFor,

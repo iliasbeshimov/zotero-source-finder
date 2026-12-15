@@ -46,7 +46,8 @@
         await wait(500);
         found = root.SFReader.overlaysOf(reader);
       }
-      const detected = (found?.references || []).map((r) => ({ text: r.text, index: r.index ?? null, links: r.links || [] }));
+      // A licence or copyright line the reader took for a reference is left out.
+      const detected = (found?.references || []).filter((r) => !M.notAReference(r.text)).map((r) => ({ text: r.text, index: r.index ?? null, links: r.links || [] }));
       const citingDOI = await doiOf(citing);
       // The publisher's list, else Semantic Scholar's. Its entries no found reference takes are listed too: from a
       // list in no order (Semantic Scholar's) only when Zotero found none at all, since there a stray entry or one
@@ -198,7 +199,7 @@
         const res = await actions.add(target, citing, { pdf: true });
         count("added");
         if (res.file) count("added_with_file");
-        await history.record(citing, e.text, { item: res.item, linked: !!res.linked, file: !!res.file, pending: res.pending || undefined });
+        await history.record(citing, e.text, { item: res.item, linked: !!res.linked, file: !!res.file, pending: res.pending || undefined, doubt: res.doubt || undefined });
       });
       return rows.length;
     }

@@ -301,12 +301,14 @@
         note(ctx, entry, { item: res.item, file: !!res.file, linked: !!res.linked, added: true });
         const linkedText = res.linked ? " · linked to this paper" : "";
         if (res.file) {
-          notice(`Added “${work.title}” with its ${fileLabel(res.file)}.`);
+          notice(res.doubt ? `Added “${work.title}”; its PDF may not be this work.` : `Added “${work.title}” with its ${fileLabel(res.file)}.`);
           return fill(row, doc, {
             title: work.title,
             metaLine: meta(work),
-            status: `Added with its ${fileLabel(res.file)}${linkedText}`,
-            statusClass: "sf-ok",
+            status: res.doubt
+              ? `Added${linkedText}. Its PDF may not be this work (its first pages don't read as it): open it to check. It's tagged “Source Finder: check this PDF”.`
+              : `Added with its ${fileLabel(res.file)}${linkedText}`,
+            statusClass: res.doubt ? "sf-warn" : "sf-ok",
             buttons: [
               button(doc, `Open ${fileLabel(res.file)}`, () => {
                 count("opened_pdf");
