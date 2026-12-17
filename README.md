@@ -64,6 +64,10 @@ reference list the publisher deposited with Crossref. Nothing is added on its ow
   catalogue record;
 - "Is this it?" rows show the close records, each with **This one**.
 
+When a PDF it added doesn't look like the work (the title isn't on its first two pages, or it's far shorter than
+the pages the reference cites), Source Finder tags the PDF **Source Finder: check this PDF** and says so in its
+window. It never deletes or replaces a file. A scanned PDF with no text is left alone.
+
 No AI, and nothing to sign up for. Matching is deterministic: a printed DOI or arXiv number, or the title plus the
 first author's surname and year, decides (a letter the PDF's text lost in a long word, as in "infltration", is
 forgiven). Anything weaker is shown as "Is this it?" with up to three records, and
@@ -152,7 +156,7 @@ have no answer.
 ## Settings
 
 Optional, in Zotero's **Settings → Source Finder**, or the Settings tab of its window (**Tools → Source Finder…**).
-Source Finder works without them; they make two of the free services answer more.
+Source Finder works without them; they make the free services answer more.
 
 - **Your email, for Crossref.** Crossref answers requests that carry an email in its faster lane: 3 searches a
   second instead of 1, in a pool of their own. The email goes to Crossref with each search, and nowhere else.
@@ -164,8 +168,14 @@ Source Finder works without them; they make two of the free services answer more
   to OpenAlex, in a request header, never in a web address.
 - **Your library**, for Library Lookup: the link resolver chosen in Zotero's own settings (General → Locate). The
   page shows which one, with a button to choose it.
+- **Keenable, to search the web as a last resort.** Off unless you turn it on. For a reference no catalogue found,
+  Source Finder sends the reference text to [Keenable](https://keenable.ai)'s web search, looks for a DOI, ISBN or
+  PubMed ID on the pages it returns, and checks that record like any other: nothing is added on a web page's word.
+  Keenable keeps the searches it receives. Without a key it allows 1,000 searches an hour; academics can get
+  100,000 a month free with their own key ([keenable.ai/edu](https://keenable.ai/edu)). The key goes only to
+  Keenable, in a request header.
 
-Your email and key are kept in Zotero's settings on this computer. When a service turns a search away, the
+Your email and keys are kept in Zotero's settings on this computer. When a service turns a search away, the
 panel's note has a button that opens this page at the setting that helps.
 
 ## Your numbers
@@ -238,6 +248,7 @@ Nothing until the reader clicks a button. Then:
 |---|---|---|
 | Find source | `api.crossref.org`: the citing paper's record, for the reference list its publisher deposited (once per paper; with none, `api.semanticscholar.org` for its list, then `api.openalex.org`; for a paper with no DOI in Zotero, first a Crossref search for its DOI); then, while nothing fits for certain, `www.ebi.ac.uk` (Europe PMC), `api.openalex.org`, `api.semanticscholar.org`, and `openlibrary.org` for a book | the citing paper's DOI (or, with none, its title and first author); the printed or linked DOI or PubMed ID, or the reference text (Crossref) and the title, as printed and as the paper's list gives it (the others); your email to Crossref and your key to OpenAlex if you set them |
 | Find all references | the same, for each reference of the paper in turn | the same |
+| Find source, only if you turned Keenable on and nothing else found it | `api.keenable.ai`; then Crossref, OpenAlex, Open Library or Europe PMC for an identifier the results name | the reference text; your Keenable key if you set one |
 | Add, for a work with a PubMed ID and no DOI | `eutils.ncbi.nlm.nih.gov`, through Zotero's PubMed translator | the PubMed ID |
 | Looking for a free copy | `services.zotero.org` (Zotero's mirror of Unpaywall); then `api.semanticscholar.org` and `export.arxiv.org` | the DOI; the DOI, title and first author |
 | Add | the hosts Zotero's translators use: `doi.org`, `data.crosscite.org`, `export.arxiv.org`, the publisher, the free copy's host | the DOI, arXiv ID or ISBN |

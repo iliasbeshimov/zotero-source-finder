@@ -341,7 +341,10 @@
     $("browse").querySelector(".toolbar").hidden = !refs.length;
     const list = $("list");
     if (!refs.length) {
-      list.replaceChildren(h("p", "empty", "References you look up from now on are listed here."));
+      list.replaceChildren(
+        h("p", "empty", "References you look up from now on are listed here."),
+        h("p", "empty", "To look up every reference in a paper at once, open its PDF and click Source Finder's mark in the reader's toolbar, or right-click the page and choose Find All References."),
+      );
       return;
     }
     if (!shown.length) {
