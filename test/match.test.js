@@ -546,6 +546,13 @@ test("a reference to a whole book: a publisher or an edition, and no volume, iss
 test("a licence or copyright line is not a reference", () => {
   assert.equal(M.notAReference("Copyright © 2019 Sheikh, Ahmad, Magnin and Roux. This is an open-access article distributed under the terms of the Creative Commons Attribution License (CC BY)."), true);
   assert.equal(M.notAReference("Thomas, R. (2013). Kinetic logic: a Boolean approach to the analysis of complex regulatory systems."), false);
+  // The paper's own text beside a figure, which the reader took for a reference.
+  assert.equal(M.notAReference("0 10 20 30 40 50 60 70 80 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 time in minutes probability model1-Q1 model2-100Q1 Figure 15. Probability of each model."), true);
+  assert.equal(M.notAReference("SINS time in minutes (b) Figure 14. Sub-system weights (a) weights1; (b) weights2. Figure 15 shows the probability of each model in the IMM algorithm."), true);
+  assert.equal(M.notAReference("The paper develops an innovative fusion framework. ".repeat(40)), true);
+  // Real references with numbers, a figure, or a long author list stay.
+  assert.equal(M.notAReference("Smith J, Lee K, Chan T, et al. Fig. 3 revisited: a note on error bars. Nature 2019;567(7748):305-307. doi:10.1038/d41586-019-00857-9"), false);
+  assert.equal(M.notAReference("12. Groves, P.D. Principles of GNSS, Inertial, and Multisensor Integrated Navigation Systems, 2nd ed.; Artech House: Boston, MA, USA, 2013; pp. 1-776."), false);
 });
 
 test("a title that says there is none", () => {

@@ -686,8 +686,16 @@
   // An article's licence or copyright line, which a PDF's reference list can run into ("Copyright © 2019 Sheikh, …
   // This is an open-access article distributed under the terms of the Creative Commons Attribution License").
   const BOILERPLATE = /^\s*(?:copyright\b|©)|\b(?:open[- ]access article distributed under|creative commons attribution|this (?:article|work) is licensed under|all rights reserved)\b/i;
-  /** Whether a "reference" is a licence or copyright line, not a work. */
-  const notAReference = (text) => BOILERPLATE.test(stripLabel(text));
+  // The paper's own text the reader took for a reference, from beside a figure: a chart's axis numbers ("0 10 20 30 40 50 …"),
+  // figure or table captions ("Figure 15. Probability of each model … Figure 16"), or a run far longer than any reference.
+  const AXIS = /(?:-?\d+(?:\.\d+)?\s+){12,}/;
+  const CAPTION = /\b(?:fig(?:ure)?s?\.?|table)\s+\d+/gi;
+  const LONGEST = 1500;
+  /** Whether a "reference" is a licence or copyright line, or the paper's own text, not a work. */
+  const notAReference = (text) => {
+    const t = stripLabel(text || "");
+    return BOILERPLATE.test(t) || t.length > LONGEST || AXIS.test(t) || (t.match(CAPTION) || []).length >= 2;
+  };
 
   /** A title that says there is none ("[No title found]", which Zotero's DOI import writes when Crossref has no title). */
   const placeholderTitle = (t) => /^\s*(?:\[\s*no title(?: found)?\s*\]|no title(?: found)?|\[?untitled\]?)?\s*$/i.test(String(t ?? ""));
