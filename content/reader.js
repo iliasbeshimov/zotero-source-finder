@@ -1,6 +1,6 @@
 // Zotero's reader, as Source Finder uses it.
 //
-// Zotero 10 finds the reference list of a PDF and the citations in its text, and pairs each citation with its
+// Zotero (10 and 11) finds the reference list of a PDF and the citations in its text, and pairs each citation with its
 // references ("[7–9]" → references 7, 8 and 9). That map lives inside the reader and is not a documented plugin
 // interface, so everything that reads it here tolerates its absence: without it, a selected reference is still
 // looked up from the selected text.
@@ -49,16 +49,57 @@
   /** The same reference, wherever it appears: its printed number, or the start of its text. */
   const keyOf = (ref) => (ref.index != null ? `n${ref.index}` : `t${M.normalize(ref.text).slice(0, 80)}`);
 
+  // Zotero 10 keeps every page's citations and references in one map (_processedPageOverlays). Zotero 11 keeps them on
+  // each page it has loaded (_pdfPages[i].overlays) and loads pages as they come into view, so the reference list at
+  // the end of a paper isn't there until someone scrolls to it. For Zotero 11 the other pages are asked for once
+  // (through the reader's own ensurePage: a quarter of a second for a 16-page paper), and each page's overlays are
+  // kept here as they arrive, so a page the reader later lets go of isn't lost.
+  const MAX_PAGES = 600;
+  const gathered = new WeakMap();
+  function storeOf(reader, view) {
+    if (view._processedPageOverlays) return view._processedPageOverlays;
+    const live = view._pdfPages;
+    if (!live) return null;
+    let g = gathered.get(reader);
+    if (!g) {
+      g = { pages: {}, asked: false, done: false };
+      gathered.set(reader, g);
+    }
+    const data = view._documentData;
+    const count = view._iframeWindow?.PDFViewerApplication?.pdfDocument?.numPages || 0;
+    if (!g.asked && count && data && typeof data.ensurePage === "function") {
+      g.asked = true;
+      (async () => {
+        for (let i = 0; i < Math.min(count, MAX_PAGES); i++) {
+          try {
+            await data.ensurePage(i);
+          } catch (e) {
+            Zotero.debug(`[source-finder] page ${i + 1} not loaded: ${e}`);
+          }
+        }
+        g.done = true;
+      })();
+    }
+    for (const k of Object.keys(live)) {
+      const o = live[k]?.overlays;
+      if (Array.isArray(o) && o.length) g.pages[k] = o;
+    }
+    // Not until every page has been asked for, so a list read halfway through loading isn't taken for the whole list.
+    if (g.asked && !g.done) return null;
+    return g.pages;
+  }
+
   const overlayCache = new WeakMap();
   /** Zotero's citations and references for an open PDF, as plain objects; null while Zotero has not found them. */
   function overlaysOf(reader) {
     const view = viewOf(reader);
-    const store = view && view._processedPageOverlays;
+    const store = view && storeOf(reader, view);
     if (!store) return null;
     const pages = Object.keys(store);
     if (!pages.length) return null;
+    const size = pages.reduce((n, k) => n + (store[k]?.length || 0), 0);
     const cached = overlayCache.get(reader);
-    if (cached && cached.store === store && cached.pages === pages.length) return cached.value;
+    if (cached && cached.store === store && cached.pages === pages.length && cached.size === size) return cached.value;
     const references = [];
     const citations = [];
     const links = [];
@@ -86,7 +127,7 @@
         r.links = linksOver(r);
       }
     const value = references.length ? { references, citations, links } : null;
-    overlayCache.set(reader, { store, pages: pages.length, value });
+    overlayCache.set(reader, { store, pages: pages.length, size, value });
     return value;
   }
 

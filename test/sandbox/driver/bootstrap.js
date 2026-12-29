@@ -24,7 +24,7 @@ function shutdown() {}
 function startup(data) {
   rootURI = data.rootURI;
   run()
-    .catch((e) => out.errors.push(String(e?.stack || e)))
+    .catch((e) => out.errors.push(`${e}\n${e?.stack || ""}`))
     .finally(done);
 }
 
@@ -131,13 +131,15 @@ const textOf = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
 /** Real mouse events at an element's centre, in the window it belongs to. */
 function clickEl(el) {
   const r = el.getBoundingClientRect();
-  const w = Components.utils.unwaiveXrays(el.ownerDocument.defaultView);
+  const win = el.ownerDocument.defaultView;
+  const w = Components.utils.unwaiveXrays(win);
+  const u = win.windowUtils || w.windowUtils;
   const x = r.left + r.width / 2;
   const y = r.top + r.height / 2;
   w.focus();
-  w.windowUtils.sendMouseEvent("mousemove", x, y, 0, 0, 0);
-  w.windowUtils.sendMouseEvent("mousedown", x, y, 0, 1, 0);
-  w.windowUtils.sendMouseEvent("mouseup", x, y, 0, 1, 0);
+  sendMouse(win, "mousemove", x, y, 0, 0, 0);
+  sendMouse(win, "mousedown", x, y, 0, 1, 0);
+  sendMouse(win, "mouseup", x, y, 0, 1, 0);
   return [Math.round(x), Math.round(y)];
 }
 const buttonIn = (root, label) => [...(root?.querySelectorAll("button.sf-btn") || [])].find((b) => label.test(b.textContent));
@@ -175,6 +177,37 @@ const pdfOf = (it) =>
     .getAttachments()
     .map((id) => Zotero.Items.get(id))
     .find((a) => a.attachmentContentType === "application/pdf");
+
+// A mouse event in a window: windowUtils.sendMouseEvent where it exists (Zotero 10), else the window's own
+// synthesizeMouseEvent (Zotero 11's Firefox), with the button held between mousedown and mouseup for a drag.
+const pressed = new WeakSet();
+function sendMouse(win, type, x, y, button = 0, clickCount = 0, modifiers = 0) {
+  const u = win.windowUtils;
+  if (u && typeof u.sendMouseEvent === "function") return u.sendMouseEvent(type, x, y, button, clickCount, modifiers);
+  if (typeof win.synthesizeMouseEvent === "function") {
+    if (type === "mousedown") pressed.add(win);
+    const buttons = type === "mouseup" ? 0 : pressed.has(win) ? 1 : 0;
+    if (type === "mouseup") pressed.delete(win);
+    return win.synthesizeMouseEvent(type, x, y, { button, buttons, clickCount, modifiers }, { isDOMEventSynthesized: true });
+  }
+  // Else a native event through the X server, as a real mouse would send it (screen pixels; the sandbox runs at 1x),
+  // sent from Zotero's main window: a page in the reader has no windowUtils of its own in Zotero 11.
+  const main = Zotero.getMainWindow();
+  const mu = main.windowUtils;
+  const msg = { mousedown: mu.NATIVE_MOUSE_MESSAGE_BUTTON_DOWN ?? 1, mouseup: mu.NATIVE_MOUSE_MESSAGE_BUTTON_UP ?? 2, mousemove: mu.NATIVE_MOUSE_MESSAGE_MOVE ?? 3 }[type];
+  if (msg == null) throw new Error(`no native mouse message for ${type}`);
+  const [sx, sy] = onScreen(win, x, y);
+  return mu.sendNativeMouseEvent(sx, sy, msg, button, modifiers, main.document.documentElement, null);
+}
+
+// The reader's citations and references by page: Zotero 10's one map, or Zotero 11's loaded pages (Source Finder asks
+// Zotero 11 for the rest when the paper opens).
+function overlayStore(view) {
+  if (view._processedPageOverlays) return view._processedPageOverlays;
+  const out = {};
+  for (const k of Object.keys(view._pdfPages || {})) if (view._pdfPages[k]?.overlays?.length) out[k] = view._pdfPages[k].overlays;
+  return out;
+}
 
 async function run() {
   await Zotero.uiReadyPromise;
@@ -257,11 +290,13 @@ async function run() {
   await view.initializedPromise;
   const tabID = reader.tabID;
   const overlays = await waitFor(() => {
-    const store = view._processedPageOverlays;
-    return store && Object.keys(store).length ? store : null;
+    const store = overlayStore(view);
+    return Object.values(store).some((o) => o.some((x) => x.type === "reference")) ? store : null;
   }, 90000);
   check("reader found references", overlays);
   const pdfWin = Components.utils.unwaiveXrays(view._iframeWindow);
+  // Zotero 11's Firefox gives windowUtils only on the window as chrome sees it, not on the unwaived one.
+  const pdfUtils = view._iframeWindow.windowUtils || pdfWin.windowUtils;
   const pdfViewer = view._iframeWindow.PDFViewerApplication.pdfViewer;
 
   // Offline links: [29] should be marked without any request.
@@ -278,8 +313,9 @@ async function run() {
   // Citations and references, as the plugin reads them.
   const refs = [];
   const cites = [];
-  for (const key of Object.keys(view._processedPageOverlays))
-    for (const o of view._processedPageOverlays[key] || []) {
+  const store = overlayStore(view);
+  for (const key of Object.keys(store))
+    for (const o of store[key] || []) {
       if (o.type === "reference") refs.push(o);
       else if (o.type === "citation") cites.push(o);
     }
@@ -302,8 +338,8 @@ async function run() {
     if (!ref) throw new Error(`no reference ${n}`);
     // Clear any earlier selection with a click in the page's empty left margin (the page starts at x≈20, its text
     // at x≈100 in this 1400-pixel window).
-    pdfWin.windowUtils.sendMouseEvent("mousedown", 40, 300, 0, 1, 0);
-    pdfWin.windowUtils.sendMouseEvent("mouseup", 40, 300, 0, 1, 0);
+    sendMouse(view._iframeWindow, "mousedown", 40, 300, 0, 1, 0);
+    sendMouse(view._iframeWindow, "mouseup", 40, 300, 0, 1, 0);
     await delay(500);
     for (let i = 0; i < 3 && pdfViewer.currentPageNumber !== ref.position.pageIndex + 1; i++) {
       await reader.navigate({ position: plain(ref.position) });
@@ -320,20 +356,20 @@ async function run() {
     const x2 = left + (right - left) * 0.6;
     const y2 = bottom - (bottom - top) / (2 * lines);
     pdfWin.focus();
-    pdfWin.windowUtils.sendMouseEvent("mousemove", x1, y1, 0, 0, 0);
+    sendMouse(view._iframeWindow, "mousemove", x1, y1, 0, 0, 0);
     pointer = onScreen(pdfWin, x1, y1);
     await frame(`select [${n}]: start`);
-    pdfWin.windowUtils.sendMouseEvent("mousedown", x1, y1, 0, 1, 0);
+    sendMouse(view._iframeWindow, "mousedown", x1, y1, 0, 1, 0);
     for (let i = 1; i <= 10; i++) {
       const [x, y] = [x1 + ((x2 - x1) * i) / 10, y1 + ((y2 - y1) * i) / 10];
-      pdfWin.windowUtils.sendMouseEvent("mousemove", x, y, 0, 0, 0);
+      sendMouse(view._iframeWindow, "mousemove", x, y, 0, 0, 0);
       await delay(60);
       if (i % 2 === 0) {
         pointer = onScreen(pdfWin, x, y);
         await frame(`select [${n}]: drag`);
       }
     }
-    pdfWin.windowUtils.sendMouseEvent("mouseup", x2, y2, 0, 1, 0);
+    sendMouse(view._iframeWindow, "mouseup", x2, y2, 0, 1, 0);
     const p = await waitFor(() => findAll(".selection-popup .sf-panel").pop(), 8000);
     if (p) {
       await delay(400);
@@ -400,8 +436,8 @@ async function run() {
   if (c12 && linked12) {
     if (demo) {
       // Close the selection popup left from adding [12], with a click in the page's empty margin.
-      pdfWin.windowUtils.sendMouseEvent("mousedown", 40, 300, 0, 1, 0);
-      pdfWin.windowUtils.sendMouseEvent("mouseup", 40, 300, 0, 1, 0);
+      sendMouse(view._iframeWindow, "mousedown", 40, 300, 0, 1, 0);
+      sendMouse(view._iframeWindow, "mouseup", 40, 300, 0, 1, 0);
       await delay(500);
     }
     Zotero.getMainWindow().Zotero_Tabs.select(tabID);
@@ -445,14 +481,14 @@ async function run() {
       // popup is recorded, not required: it can open too (here, right after a click, it doesn't).
       const [hx, hy] = [(want[0] + want[2]) / 2, (want[1] + want[3]) / 2];
       pdfWin.focus();
-      pdfWin.windowUtils.sendMouseEvent("mousemove", hx - 40, hy, 0, 0, 0);
+      sendMouse(view._iframeWindow, "mousemove", hx - 40, hy, 0, 0, 0);
       await delay(200);
-      pdfWin.windowUtils.sendMouseEvent("mousemove", hx, hy, 0, 0, 0);
+      sendMouse(view._iframeWindow, "mousemove", hx, hy, 0, 0, 0);
       await delay(2500);
       out.linkedHover = { markTitle: mark.title, zoteroPopup: findAll(".citation-popup").length };
       check("a marked citation's tooltip names the PDF it opens", /^Open PDF: Are Subject-Specific/.test(mark.title), out.linkedHover);
       await snapScreen("06b-hover-linked-citation");
-      pdfWin.windowUtils.sendMouseEvent("mousemove", 40, 300, 0, 0, 0);
+      sendMouse(view._iframeWindow, "mousemove", 40, 300, 0, 0, 0);
       await delay(800);
     }
   }
@@ -504,17 +540,17 @@ async function run() {
   const c1 = citeOf(1);
   if (c1) {
     // Click away first so no selection popup is left open.
-    pdfWin.windowUtils.sendMouseEvent("mousedown", 5, 5, 0, 1, 0);
-    pdfWin.windowUtils.sendMouseEvent("mouseup", 5, 5, 0, 1, 0);
+    sendMouse(view._iframeWindow, "mousedown", 5, 5, 0, 1, 0);
+    sendMouse(view._iframeWindow, "mouseup", 5, 5, 0, 1, 0);
     await reader.navigate({ position: plain(c1.position) });
     await delay(2500);
     const r = view.getClientRect(c1.position.rects[0], c1.position.pageIndex);
     const x = (r[0] + r[2]) / 2;
     const y = (r[1] + r[3]) / 2;
     pdfWin.focus();
-    pdfWin.windowUtils.sendMouseEvent("mousemove", x - 30, y, 0, 0, 0);
+    sendMouse(view._iframeWindow, "mousemove", x - 30, y, 0, 0, 0);
     await delay(200);
-    pdfWin.windowUtils.sendMouseEvent("mousemove", x, y, 0, 0, 0);
+    sendMouse(view._iframeWindow, "mousemove", x, y, 0, 0, 0);
     const hp = await waitFor(() => findAll(".citation-popup .sf-panel")[0], 8000);
     out.hoverPopupText = hp ? textOf(hp.closest(".citation-popup")) : findAll(".citation-popup").map(textOf);
     check("hover popup shows the panel", hp, out.hoverPopupText);
@@ -581,7 +617,8 @@ async function run() {
   step("phase more-sources start");
   const resnet = { doi: "10.1109/cvpr.2016.90", title: "Deep Residual Learning for Image Recognition", authors: [{ family: "He", given: "Kaiming" }], year: 2016, type: "proceedings-article", source: "Crossref" };
   out.resnetFree = await SF.actions.freeCopy(resnet);
-  check("a paywalled paper's free preprint, found on arXiv", out.resnetFree.free === true && out.resnetFree.via === "arXiv" && out.resnetFree.arxiv === "1512.03385", out.resnetFree);
+  // Unpaywall has listed a free copy of this paper since late 2026; arXiv is the fallback when it has none.
+  check("a paywalled paper's free copy: Unpaywall's, else the arXiv preprint", out.resnetFree.free === true && (out.resnetFree.via === "arXiv" ? out.resnetFree.arxiv === "1512.03385" : true), out.resnetFree);
   if (out.resnetFree.arxiv) {
     const res = await SF.actions.add({ ...resnet, arxiv: out.resnetFree.arxiv }, parent, { pdf: true });
     const f = res.file;
@@ -592,7 +629,8 @@ async function run() {
   const rb = await SF.lookup.resolve(book);
   const bw = rb.work || rb.candidates?.find((c) => c.work.source === "Open Library")?.work;
   out.book = { status: rb.status, checked: rb.checked, skipped: rb.skipped, work: bw ? { title: bw.title, isbn: bw.isbn, source: bw.source, ebook: bw.ebook } : null };
-  check("a book without a DOI: found in Open Library, with its ISBN", bw?.source === "Open Library" && bw.isbn, out.book);
+  // OpenAlex has had a record of this book since late 2026; Open Library is the fallback, with the ISBN.
+  check("a book without a DOI: found (OpenAlex, else Open Library with its ISBN)", /^deep learning$/i.test(bw?.title || "") && (bw.source !== "Open Library" || !!bw.isbn), out.book);
   if (bw?.isbn) {
     const res = await SF.actions.add(bw, parent, { pdf: false });
     out.bookAdd = { type: Zotero.ItemTypes.getName(res.item.itemTypeID), title: res.item.getField("title"), isbn: res.item.getField("ISBN"), creators: res.item.getCreators().map((c) => c.lastName) };
@@ -613,6 +651,7 @@ async function run() {
     if (/^https:\/\/api\.openalex\.org\//.test(url)) return fake(404, null);
     if (/^https:\/\/api\.semanticscholar\.org\//.test(url)) return fake(404, { error: "Title match not found" });
     if (/^https:\/\/openlibrary\.org\//.test(url)) return fake(200, { docs: [] });
+    if (/^https:\/\/www\.ebi\.ac\.uk\/europepmc\//.test(url)) return fake(200, { hitCount: 0, resultList: { result: [] } });
     return realRequest.call(this, method, url, ...rest);
   };
   try {
@@ -739,6 +778,7 @@ async function run() {
       if (/^https:\/\/api\.openalex\.org\//.test(url)) return fake(404, null);
       if (/^https:\/\/api\.semanticscholar\.org\//.test(url)) return fake(404, { error: "Title match not found" });
       if (/^https:\/\/openlibrary\.org\//.test(url)) return fake(200, { docs: [] });
+      if (/^https:\/\/www\.ebi\.ac\.uk\/europepmc\//.test(url)) return fake(200, { hitCount: 0, resultList: { result: [] } });
       return realRequest.call(this, method, url, ...rest);
     };
     panel = await selectEntry(7);
@@ -901,7 +941,7 @@ async function run() {
     };
     let { r: nr, v: nv } = await openNote();
     const types = [];
-    for (const k of Object.keys(nv._processedPageOverlays || {})) for (const o of nv._processedPageOverlays[k] || []) types.push(o.type);
+    { const st = overlayStore(nv); for (const k of Object.keys(st)) for (const o of st[k] || []) types.push(o.type); }
     check("note: Zotero's reader finds no reference list in it", !types.includes("reference"), types);
 
     // In window pixels. The reader reads only arrays made in its own window.
@@ -911,17 +951,18 @@ async function run() {
     };
     // Drag from the start of the reference's first line into its last ("PMID: 27833816.").
     const nWin = Components.utils.unwaiveXrays(nv._iframeWindow);
+    const nUtils = nv._iframeWindow.windowUtils || nWin.windowUtils;
     const first = clientBox(nv, [NOTE_REF.x, NOTE_REF.lines[0], NOTE_REF.x + 1, NOTE_REF.lines[0] + 6]);
     const last = clientBox(nv, [NOTE_REF.x + 60, NOTE_REF.lines.at(-1), NOTE_REF.x + 61, NOTE_REF.lines.at(-1) + 6]);
     const [x1, y1, x2, y2] = [first.left + 1, (first.top + first.bottom) / 2, last.left, (last.top + last.bottom) / 2];
     nWin.focus();
-    nWin.windowUtils.sendMouseEvent("mousemove", x1, y1, 0, 0, 0);
-    nWin.windowUtils.sendMouseEvent("mousedown", x1, y1, 0, 1, 0);
+    sendMouse(nv._iframeWindow, "mousemove", x1, y1, 0, 0, 0);
+    sendMouse(nv._iframeWindow, "mousedown", x1, y1, 0, 1, 0);
     for (let i = 1; i <= 10; i++) {
-      nWin.windowUtils.sendMouseEvent("mousemove", x1 + ((x2 - x1) * i) / 10, y1 + ((y2 - y1) * i) / 10, 0, 0, 0);
+      sendMouse(nv._iframeWindow, "mousemove", x1 + ((x2 - x1) * i) / 10, y1 + ((y2 - y1) * i) / 10, 0, 0, 0);
       await delay(60);
     }
-    nWin.windowUtils.sendMouseEvent("mouseup", x2, y2, 0, 1, 0);
+    sendMouse(nv._iframeWindow, "mouseup", x2, y2, 0, 1, 0);
     // This tab's popup: the first paper's tab may still hold one.
     const popups = (sel) => [...nr._iframeWindow.document.querySelectorAll(sel)];
     const notePanel = await waitFor(() => popups(".selection-popup .sf-panel").find((p) => /In your library/.test(textOf(p))), 10000);

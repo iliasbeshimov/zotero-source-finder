@@ -3,7 +3,7 @@
 <h1 align="center">Source Finder</h1>
 
 <p align="center"><strong>Click a citation in a PDF, get the paper it cites.</strong><br>
-A Zotero 10 plugin: select a reference, or hover a citation, and Source Finder finds the work in Crossref,
+A Zotero 10 and 11 plugin: select a reference, or hover a citation, and Source Finder finds the work in Crossref,
 Europe PMC, OpenAlex, Semantic Scholar or Open Library, adds it to your library with a free PDF when Unpaywall or arXiv has one,
 and links it, so clicking <code>[12]</code> opens it. No free copy? It takes you to the publisher or your library.</p>
 
@@ -16,7 +16,7 @@ and links it, so clicking <code>[12]</code> opens it. No free copy? It takes you
 <p align="center">
   <a href="https://zoteroplugins.org/p/zotero-source-finder"><img src="https://zoteroplugins.org/badge/zotero-source-finder.svg" alt="Zotero Plugins grade"></a>
   <a href="https://github.com/iliasbeshimov/zotero-source-finder/releases/latest"><img src="docs/badges/release.svg" alt="Release"></a>
-  <a href="https://www.zotero.org/download/"><img src="docs/badges/zotero.svg" alt="Works with Zotero 10"></a>
+  <a href="https://www.zotero.org/download/"><img src="docs/badges/zotero.svg" alt="Works with Zotero 10 and 11"></a>
   <a href="#check-what-you-install"><img src="docs/badges/build.svg" alt="Reproducible build, attested"></a>
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT"></a>
 </p>
@@ -197,7 +197,7 @@ Two buttons send something, and both go through your browser, where you see all 
 
 ## Install
 
-Zotero 10 only.
+Zotero 10 and 11.
 
 1. Download `source-finder-<version>.xpi` from the [latest release](https://github.com/iliasbeshimov/zotero-source-finder/releases/latest)
    (in Firefox, right-click the link and choose "Save Link As…").
@@ -210,7 +210,7 @@ release's `updates.json`.
 
 ## How it works
 
-- **Selection.** Zotero 10 finds a PDF's reference list and pairs each citation with its references ("[7–9]" →
+- **Selection.** Zotero finds a PDF's reference list and pairs each citation with its references ("[7–9]" →
   7, 8 and 9). A selection that touches a reference-list entry uses the whole entry, however little of it was
   selected; a selection over citations uses the references they point to; otherwise the selected text itself is
   used, when it reads like a reference.
@@ -297,8 +297,8 @@ the paper is then added without a PDF, and the panel offers the publisher's page
 
 ## Limits
 
-- **Zotero 10 only.** The citation and reference map is inside Zotero's reader and is not a documented plugin
-  interface. Source Finder reads it defensively (selected text still works without it), but a Zotero update can
+- **Zotero 10 and 11 only.** The citation and reference map is inside Zotero's reader and is not a documented plugin
+  interface (Zotero 11 moved it, and 1.3.2 reads it in both places). Source Finder reads it defensively (selected text still works without it), but a Zotero update can
   break the marks and the selection-to-entry matching.
 - **Scanned PDFs** without a text layer have no references to find. Zotero detects references on up to 100 pages.
 - **Where Zotero's reader misses a reference list**, only the references you select are marked, and its citations
@@ -333,7 +333,7 @@ the paper is then added without a PDF, and the panel offers the publisher's page
 
 ## Tested in Zotero, and not yet
 
-The end-to-end test below runs in Zotero 10.0.3 and 10.0.10 and covers:
+The end-to-end test below runs in Zotero 10.0.3, 10.0.10 and 11.0 and covers:
 - selecting a reference-list entry, and selecting citations in the text
 - "Find source", then "Add with PDF"
 - "Open publisher page", then a save arriving and being linked
@@ -393,7 +393,7 @@ node test/live-check.js refs.json [contact-email]   # accuracy against the live 
 
 `refs.json` holds `{ "entries": [{ "index", "text" }], "truth": { "<index>": "<doi>" } }`.
 
-The end-to-end test drives a real Zotero 10 in a throwaway container: it opens a paper, selects references with
+The end-to-end test drives a real Zotero 10 or 11 in a throwaway container: it opens a paper, selects references with
 the mouse, clicks the panel's buttons and the marks, and takes screenshots. The container is the plugin sandbox
 of [zoteroplugins.org](https://github.com/iliasbeshimov/zoteroplugins.org) (see its `sandbox/README.md`).
 
